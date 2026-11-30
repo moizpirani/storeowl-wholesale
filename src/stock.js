@@ -6,7 +6,7 @@
 // A barcode that isn't on any item: managers make the item right there, or link the barcode to an item they have.
 // Typing never redraws the page: boxes update the numbers around them in place.
 
-import { money, dollars, todayIso, shortDate, cleanUpc, upcShow, plural, scanSize, sellSizes, sells, mainSize, findSizeIn,
+import { CATEGORIES, money, dollars, todayIso, shortDate, cleanUpc, upcShow, plural, scanSize, sellSizes, sells, mainSize, findSizeIn,
   recvLineTotal, recvTotal, recvCheck, recvCosts, movePrice, catName } from './rules.js';
 
 import { makeCounts } from './counts.js';
@@ -20,7 +20,7 @@ export function makeStock(X) {
   const q = (s) => root.querySelector(s);
   const $$ = (s) => Array.from(root.querySelectorAll(s));
   const $ = (v) => (v == null || v === '' || isNaN(v) ? '—' : dollars(+v));
-  const fresh = () => ({ counts: null, cn: null, ck: null, cs: null, tab: 'recv', list: null, sups: null, stock: null, ed: null, done: null, view: null, cw: null, sq: '', sf: 'all', busy: false });
+  const fresh = () => ({ counts: null, cn: null, ck: null, cs: null, tab: 'recv', list: null, sups: null, stock: null, ed: null, done: null, view: null, cw: null, kb: null, sq: '', sf: 'all', busy: false });
   const K = () => A.sk || (A.sk = fresh());
   const items = () => A.items || [];
   const owner = () => X.isOwner(), mgr = () => X.isMgr();
@@ -60,7 +60,7 @@ export function makeStock(X) {
     else if (S.tab === 'stock') body = stockTabHtml();
     else if (S.tab === 'counts') body = cn.tabHtml();
     else body = supTabHtml();
-    return head + tabs + body + (S.cw ? costsWinHtml() : '');
+    return head + tabs + body + (S.cw ? costsWinHtml() : '') + (S.kb ? keepWinHtml() : '');
   }
 
   // ----- Receive tab -----
@@ -122,7 +122,7 @@ export function makeStock(X) {
     const S = K();
     if (!S.stock) { loadStock(); return '<div class="card"><p class="sm">Loading…</p></div>'; }
     const by = {}; S.stock.forEach((s) => { by[s.item_id] = s; });
-    const rows = items().filter((it) => it.active !== false).map((it) => ({ it, s: by[it.id] || { on_hand: 0, set_aside: 0, can_sell: 0 }, z: mainSize(it) }));
+    const rows = items().filter((it) => it.active !== false).map((it) => ({ it, s: by[it.id] || { on_hand: 0, set_aside: 0, kept_back: 0, can_sell: 0 }, z: mainSize(it) }));
     const neg = rows.filter((r) => +r.s.on_hand < 0).length, out = rows.filter((r) => +r.s.can_sell <= 0).length;
     const show = (v, r) => { const n = r.z ? r.z.n : 1, w = Math.trunc(+v / n), rest = +v - w * n;
       return (+v < 0 ? '<span class="bad">' : '') + w + (rest ? '<small>+ ' + Math.abs(rest) + ' ' + esc(plural(r.it.unit || 'each', Math.abs(rest))) + '</small>' : '') + (+v < 0 ? '</span>' : ''); };
@@ -131,12 +131,47 @@ export function makeStock(X) {
     return '<div class="kpis rvkpis"><div class="kb nv"><span>Items</span><b>' + rows.length + '</b><small>with stock counted in their smallest unit</small></div>' +
       '<div class="kb"><span>Out</span><b>' + out + '</b><small>nothing left to sell</small></div><div class="kb"><span>Count these</span><b>' + neg + '</b><small>went below zero</small></div></div>' +
       '<div class="acbar"><div class="seg">' + [['all', 'All'], ['out', 'Out'], ['neg', 'Count these']].map(([k, n]) => '<button class="' + (f === k ? 'on' : '') + '" data-sksf="' + k + '" data-guide="stock-stock-filter">' + n + '</button>').join('') + '</div>' +
-      '<input class="inp acq" id="sk-sq" type="search" placeholder="Item, barcode or item #" value="' + esc(S.sq) + '" data-guide="stock-stock-search"></div>' +
-      '<div class="cc"><table class="t tsm actab"><thead><tr><th>Item</th><th>Shown in</th><th class="n">On the shelf</th><th class="n">Set aside</th><th class="n">Can sell</th></tr></thead><tbody id="sk-rows">' +
+      '<input class="inp acq" id="sk-sq" type="search" placeholder="Item, barcode or item #" value="' + esc(S.sq) + '" data-guide="stock-stock-search">' +
+      (mgr() ? '<span class="sp"></span><button class="btn" id="sk-kbcat" data-guide="stock-stock-keep-category">Keep back for a category…</button>' : '') + '</div>' +
+      '<div class="cc"><table class="t tsm actab"><thead><tr><th>Item</th><th>Shown in</th><th class="n">On the shelf</th><th class="n">Set aside</th><th class="n">Kept back</th><th class="n">Can sell</th></tr></thead><tbody id="sk-rows">' +
       (list.length ? list.map((r) => '<tr data-s="' + esc((r.it.name + ' ' + (r.it.item_no || '') + ' ' + r.it.sizes.map((z) => z.upc).join(' ')).toLowerCase()) + '"><td><b>' + esc(r.it.name) + '</b><small>Counted in ' + esc(plural(r.it.unit || 'each', 2)) + '</small></td>' +
-        '<td>' + esc(r.z ? r.z.name : '') + '</td><td class="n">' + show(r.s.on_hand, r) + '</td><td class="n">' + show(r.s.set_aside, r) + '</td><td class="n"><b>' + show(r.s.can_sell, r) + '</b></td></tr>').join('')
-        : '<tr><td colspan="5" class="empty">Nothing here</td></tr>') + '</tbody></table><p class="fmsg" id="sk-none" hidden>No item matches</p></div>' +
-      '<p class="sm mut rvnote">Can sell = on the shelf − set aside for suspended sales and sales sent for review.</p>';
+        '<td>' + esc(r.z ? r.z.name : '') + '</td><td class="n">' + show(r.s.on_hand, r) + '</td><td class="n">' + show(r.s.set_aside, r) + '</td>' +
+        '<td class="n">' + (mgr() ? '<button class="lnk skkb" data-skkb="' + r.it.id + '" data-guide="stock-stock-keep">' + (+r.s.kept_back ? show(r.s.kept_back, r) : 'None') + '</button>' : (+r.s.kept_back ? show(r.s.kept_back, r) : '<span class="mut">None</span>')) + '</td>' +
+        '<td class="n"><b>' + show(r.s.can_sell, r) + '</b></td></tr>').join('')
+        : '<tr><td colspan="6" class="empty">Nothing here</td></tr>') + '</tbody></table><p class="fmsg" id="sk-none" hidden>No item matches</p></div>' +
+      '<p class="sm mut rvnote">Can sell = on the shelf − set aside for suspended sales and sales sent for review − kept back. The ordering app only offers what you can sell. Kept back covers counting mistakes: the Counter can still sell it.</p>';
+  }
+
+  // ----- Kept back window (managers+) -----
+  function keepWinHtml() {
+    const w = K().kb;
+    const it = w.item ? items().find((x) => x.id === w.item) : null, z = it ? mainSize(it) : null;
+    const inCat = w.item ? [] : items().filter((x) => x.active !== false && x.category === w.cat);
+    const unit = z ? plural(String(z.name).toLowerCase(), 2) : 'of each item’s main size';
+    const head = it ? '<h2>Keep back · ' + esc(it.name) + '</h2><p class="sm mut">The ordering app won’t offer these, so two stores can’t buy the last ones if a count is off. The Counter can still sell them.</p>'
+      : '<h2>Keep back for a category</h2><p class="sm mut">Sets the same amount on every item in it. You can change one item later.</p>' +
+        '<label class="fld"><span>Category</span><select class="inp" id="kb-cat" data-guide="stock-keep-category">' + CATEGORIES.map(([k, n]) => '<option value="' + k + '"' + (k === w.cat ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></label>';
+    return '<div class="ctmodal rvmodal"><div class="card rvwin kbwin">' + head +
+      '<label class="fld"><span>Keep back (' + esc(it ? unit : 'in each item’s main size, e.g. cartons') + ')</span><input class="inp kbq" id="kb-qty" inputmode="numeric" value="' + esc(w.qty) + '" data-guide="stock-keep-qty"></label>' +
+      (it ? '' : '<p class="sm" id="kb-n">' + inCat.length + ' ' + plural('item', inCat.length) + ' will change</p>') +
+      '<p class="fmsg bad" id="kb-err"></p><div class="rowr"><button class="btn" id="kb-back" data-guide="stock-keep-cancel">Cancel</button>' +
+      '<button class="btn amber" id="kb-ok" data-guide="stock-keep-save">Save</button></div></div></div>';
+  }
+  function bindKb() {
+    const S = K(), w = S.kb;
+    const qi = q('#kb-qty'); qi.oninput = () => { w.qty = qi.value; };
+    const ct = q('#kb-cat'); if (ct) ct.onchange = () => { w.cat = ct.value; const n = items().filter((x) => x.active !== false && x.category === w.cat).length; q('#kb-n').textContent = n + ' ' + plural('item', n) + ' will change'; };
+    q('#kb-back').onclick = () => { S.kb = null; X.render(); };
+    q('#kb-ok').onclick = async () => {
+      const v = String(w.qty).trim() === '' ? 0 : Number(w.qty);
+      if (!Number.isInteger(v) || v < 0) { q('#kb-err').textContent = 'Type a whole number, 0 or more'; return; }
+      const list = (w.item ? items().filter((x) => x.id === w.item) : items().filter((x) => x.active !== false && x.category === w.cat))
+        .map((x) => ({ item_id: x.id, qty: v * ((mainSize(x) || { n: 1 }).n || 1) }));
+      if (!list.length) { q('#kb-err').textContent = 'No items in this category'; return; }
+      try { const n = await db.keepBack(A.cid, list); S.kb = null; S.stock = null; X.say(n ? '✓ Kept back changed on ' + n + ' ' + plural('item', n) : 'Nothing changed'); X.render(); }
+      catch (e) { q('#kb-err').textContent = e.message; }
+    };
+    qi.focus(); qi.select();
   }
 
   // ----- Suppliers tab -----
@@ -379,6 +414,10 @@ export function makeStock(X) {
     if (S.tab === 'counts') cn.bindTab();
     $$('[data-sksf]').forEach((b) => { b.onclick = () => { S.sf = b.dataset.sksf; X.render(); }; });
     const sq = q('#sk-sq'); if (sq) { sq.oninput = () => { S.sq = sq.value; filterStock(); }; filterStock(); }
+    $$('[data-skkb]').forEach((b) => { b.onclick = () => { const it = items().find((x) => x.id === b.dataset.skkb), st = (S.stock || []).find((x) => x.item_id === it.id) || {};
+      const n = ((mainSize(it) || { n: 1 }).n || 1); S.kb = { item: it.id, qty: String(Math.round((+st.kept_back || 0) / n)) }; X.render(); }; });
+    const kc = q('#sk-kbcat'); if (kc) kc.onclick = () => { S.kb = { cat: 'cigarettes', qty: '' }; X.render(); };
+    if (S.kb) bindKb();
     // Suppliers tab
     const sa = q('#sp-add'); if (sa) sa.onclick = () => { S.sed = { name: '', phone: '', email: '' }; X.render(); const i = q('#sp-name'); if (i) i.focus(); };
     $$('[data-spedit]').forEach((b) => { b.onclick = () => { const s = supOf(b.dataset.spedit); S.sed = { id: s.id, name: s.name, phone: s.phone, email: s.email }; X.render(); }; });

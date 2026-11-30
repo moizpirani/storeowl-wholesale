@@ -3202,3 +3202,52 @@ revoke execute on function count_start(uuid,jsonb), count_line(uuid,uuid,uuid,nu
 grant execute on function count_start(uuid,jsonb), count_line(uuid,uuid,uuid,numeric), count_send(uuid,uuid), count_get(uuid,uuid),
   counts_list(uuid), count_finish(uuid,uuid,text,jsonb), count_cancel(uuid,uuid) to authenticated;
 revoke execute on function _on_hand(uuid,uuid), _unit_cost(uuid), _my_name(uuid), _count_json(counts,boolean,boolean) from public, anon, authenticated;
+
+-- =====================================================================
+-- Phase 4, part 4 (2026-11-30): Kept back (safety buffer). Moiz: start with what the ordering app needs.
+-- items.keep_back = how much of an item (in its smallest unit) the ordering app never offers, to cover count mistakes.
+-- The Counter can still sell it. Can sell = on the shelf − set aside − kept back (never below 0).
+-- =====================================================================
+alter table items add column if not exists keep_back numeric not null default 0;
+do $$ begin
+  alter table items add constraint items_keep_back_ok check (keep_back >= 0 and keep_back <= 1000000);
+exception when duplicate_object then null; end $$;
+
+create or replace function stock_list(p_company uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'staff');
+  return coalesce((select jsonb_agg(jsonb_build_object('item_id', i.id, 'on_hand', coalesce(m.q, 0), 'set_aside', coalesce(a.q, 0),
+      'kept_back', i.keep_back, 'can_sell', greatest(coalesce(m.q, 0) - coalesce(a.q, 0) - i.keep_back, 0), 'moved', m.last))
+    from items i
+    left join (select item_id, sum(qty) q, max(at) last from stock_moves where company_id = p_company group by item_id) m on m.item_id = i.id
+    left join (select z.item_id, sum((l->>'shipped')::numeric * z.n) q from sales s, jsonb_array_elements(s.lines) l
+               join item_sizes z on z.id = nullif(l->>'size_id','')::uuid
+               where s.company_id = p_company and s.kind = 'invoice' and s.status in ('suspended','review') group by z.item_id) a on a.item_id = i.id
+    where i.company_id = p_company), '[]'::jsonb);
+end $$;
+
+-- Managers and owners set how much to keep back. p = [{item_id, qty}] (qty in the item's smallest unit; 0 = keep nothing back).
+create or replace function keep_back_set(p_company uuid, p jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare l jsonb; q numeric; n int := 0; old numeric; nm text;
+begin
+  perform _need(p_company, 'manager');
+  if jsonb_typeof(p) <> 'array' or jsonb_array_length(p) = 0 then raise exception 'pick an item'; end if;
+  if jsonb_array_length(p) > 5000 then raise exception 'too many items at once'; end if;
+  for l in select * from jsonb_array_elements(p) loop
+    q := _num(l->'qty');
+    if q is null or q < 0 or q <> trunc(q) or q > 1000000 then raise exception 'type a whole number, 0 or more'; end if;
+    select keep_back, name into old, nm from items where id = (l->>'item_id')::uuid and company_id = p_company for update;
+    if nm is null then raise exception 'item not found'; end if;
+    if old is distinct from q then
+      update items set keep_back = q, updated_at = now() where id = (l->>'item_id')::uuid;
+      perform _log(p_company, 'kept back changed', jsonb_build_object('item', l->>'item_id', 'name', nm, 'from', old, 'to', q));
+      n := n + 1;
+    end if;
+  end loop;
+  return n;
+end $$;
+
+revoke execute on function keep_back_set(uuid,jsonb) from public, anon;
+grant execute on function keep_back_set(uuid,jsonb) to authenticated;

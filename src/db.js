@@ -126,6 +126,7 @@ export function makeDb(sb) {
     receivingCosts: (id, r, mode) => rpc('receiving_costs', { p_company: id, p_id: r, p_mode: mode }),
     receivingUndo: (id, r) => rpc('receiving_undo', { p_company: id, p_id: r }),
     stock: (id) => rpc('stock_list', { p_company: id }),
+    keepBack: (id, lines) => rpc('keep_back_set', { p_company: id, p: lines }),
     // Phase 4, part 3: counts.
     counts: (id) => rpc('counts_list', { p_company: id }),
     countGet: (id, c) => rpc('count_get', { p_company: id, p_count: c }),
@@ -647,7 +648,20 @@ export function makeFake(opts) {
       }));
       S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; last[x.item_id] = x.at; });
       return S.items.filter((it) => it.company_id === cid).map((it) => ({ item_id: it.id, on_hand: on[it.id] || 0, set_aside: aside[it.id] || 0,
-        can_sell: Math.max((on[it.id] || 0) - (aside[it.id] || 0), 0), moved: last[it.id] || null }));
+        kept_back: it.keep_back || 0, can_sell: Math.max((on[it.id] || 0) - (aside[it.id] || 0) - (it.keep_back || 0), 0), moved: last[it.id] || null }));
+    },
+    // Kept back (managers+): qty in the item's smallest unit.
+    async keepBack(cid, lines) {
+      need(cid, 'manager');
+      if (!Array.isArray(lines) || !lines.length) throw new Error('Pick an item');
+      let n = 0;
+      for (const l of lines) {
+        const q = Number(l.qty);
+        if (!Number.isFinite(q) || q < 0 || q !== Math.trunc(q) || q > 1000000) throw new Error('Type a whole number, 0 or more');
+        const it = S.items.find((x) => x.id === l.item_id && x.company_id === cid); if (!it) throw new Error('Item not found');
+        if ((it.keep_back || 0) !== q) { log(cid, 'kept back changed', { item: it.id, name: it.name, from: it.keep_back || 0, to: q }); it.keep_back = q; n++; }
+      }
+      return n;
     },
     // ----- Phase 4, part 3: counts (same rules as the database) -----
     async counts(cid) {

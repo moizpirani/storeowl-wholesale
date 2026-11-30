@@ -50,6 +50,16 @@ export async function seedDemo(db) {
     await pm(clin, 'check', 1250, '4471', 3); await pm(may, 'cash', 640, '', 3); await pm(halls, 'check', 982.40, '10228', 2);
     await pm(pow, 'check', 415.10, '2093', 1); await pm(nor, 'cash', 880, '', 1); await pm(may, 'check', 1105, '5512', 0);
   }
+  // Stock for the Stock tab pictures: one supplier invoice received, and 2 cartons of Marlboro kept back.
+  if (!(import.meta.env && import.meta.env.VITE_FAKE_NOSTOCK)) {
+    const all = await db.items(c.id), sup = await db.supplierPut(c.id, { name: 'East TN Tobacco Supply' });
+    const want = { 'Seneca Full Flavor Box': 120, 'Seneca Menthol Box': 60, 'Teton Red 100 Box': 3, 'Marlboro Red Box': 40, 'Swisher Sweets Grape 2/$1.29': 24, 'ZYN Cool Mint 6 mg': 50 };
+    const lines = all.filter((x) => want[x.name]).map((x) => { const zz = x.sizes.find((y) => y.sells !== false); return { size_id: zz.id, unit: zz.name, per: 1, qty: want[x.name], cost: zz.cost }; });
+    const tot = Math.round(lines.reduce((t, l) => t + l.qty * l.cost, 0) * 100) / 100;
+    await db.receivingSave(c.id, { supplier_id: sup.id, number: '448355', inv_date: new Date().toISOString().slice(0, 10), inv_total: tot, lines, action: 'receive', how: 'typed' });
+    const mb = all.find((x) => x.name === 'Marlboro Red Box'), sn = all.find((x) => x.name === 'Seneca Full Flavor Box');
+    await db.keepBack(c.id, [{ item_id: mb.id, qty: 20 }, { item_id: sn.id, qty: 20 }]);
+  }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.
   const role = import.meta.env && import.meta.env.VITE_FAKE_ROLE;
   if (role && db.S) db.S.members.forEach((m) => { if (m.company_id === c.id) m.role = role; });

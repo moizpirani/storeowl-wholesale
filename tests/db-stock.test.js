@@ -133,3 +133,21 @@ test('Receiving: anyone receives into stock; totals must match; only an owner ch
   for (const w of ['supplier added', 'supplier invoice saved for later', 'supplier invoice received', 'supplier invoice costs checked', 'supplier invoice taken back']) assert.ok(hist.some((h) => h.what === w), w);
   assert.ok(held.id);
 });
+
+test('Kept back: held out of Can sell, never below zero; managers only; logged', async () => {
+  const { db, cid } = await setup();
+  const it = await put(db, cid, { name: 'Marlboro Red Box', category: 'cigarettes', unit: 'pack', sizes: [{ name: 'Carton', n: 10, upc: '028200003843', cost: 71.1, prices: { 1: 79.9 } }] });
+  const sup = await one(db, 'select supplier_put($1, $2::jsonb)', [cid, JSON.stringify({ name: 'East TN Tobacco' })]);
+  await recv(db, cid, { supplier_id: sup.id, number: '1', inv_total: 213.3, lines: [{ size_id: it.sizes[0].id, unit: 'Carton', per: 1, qty: 3, cost: 71.1 }], action: 'receive' });
+  await as(db, STAFF, 'staff@example.com');
+  await fails(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 20 }])], /manager or owner/);
+  await as(db, MGR, 'mgr@example.com');
+  await fails(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 2.5 }])], /whole number/);
+  assert.equal(await one(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 20 }])]), 1);
+  let st = await stockOf(db, cid, it.id);
+  assert.deepEqual([+st.on_hand, +st.kept_back, +st.can_sell], [30, 20, 10]);
+  await one(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 50 }])]);
+  assert.equal(+(await stockOf(db, cid, it.id)).can_sell, 0, 'never below zero');
+  assert.equal(await one(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 50 }])]), 0, 'same amount = nothing changed');
+  assert.ok(await one(db, "select count(*) from change_log where what = 'kept back changed'") >= 2);
+});

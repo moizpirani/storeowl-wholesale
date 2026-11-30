@@ -132,7 +132,22 @@ test('Stock → Type it in: supplier, scan, case of 10, totals must match, owner
   $('[data-sktab="stock"]').click(); await tick(8);
   checkTags('stock tab');
   const row = $$('#sk-rows tr').find((tr) => /Marlboro/.test(tr.textContent));
-  assert.match(row.textContent, /Carton\s*100\s*0\s*100/);
+  assert.match(row.textContent, /Carton\s*100\s*0\s*None\s*100/);
+
+  // Kept back: 2 cartons held out of the app; Can sell drops to 98. Then a whole category.
+  row.querySelector('[data-skkb]').click(); await tick();
+  checkTags('kept back window');
+  assert.match($('.kbwin').textContent, /Counter can still sell them/);
+  const kq = $('#kb-qty'); type(kq, '2'); assert.equal($('#kb-qty'), kq, 'typing never redraws');
+  $('#kb-ok').click(); await tick(8);
+  const row2 = $$('#sk-rows tr').find((tr) => /Marlboro/.test(tr.textContent));
+  assert.match(row2.textContent, /Carton\s*100\s*0\s*2\s*98/);
+  assert.equal((await db.stock(c.id)).find((x) => x.kept_back).kept_back, 20, 'kept in packs');
+  $('#sk-kbcat').click(); await tick();
+  checkTags('kept back for a category');
+  assert.match($('#kb-n').textContent, /item/);
+  type('#kb-qty', '1'); $('#kb-ok').click(); await tick(8);
+  assert.ok((await db.stock(c.id)).filter((x) => x.kept_back === 10).length >= 1, "every cigarette item now keeps 1 carton back");
 
   // Next invoice: the supplier's case is remembered; an unknown barcode becomes a new item right there.
   $('[data-sktab="recv"]').click(); await tick();
