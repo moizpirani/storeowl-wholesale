@@ -143,7 +143,10 @@ test('Kept back: held out of Can sell, never below zero; managers only; logged',
   await fails(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 20 }])], /manager or owner/);
   await as(db, MGR, 'mgr@example.com');
   await fails(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 20 }])], /turn on Kept back/);
+  await fails(db, 'select company_settings_set($1, $2::jsonb)', [cid, JSON.stringify({ keep_back: true })], /only owners/);
+  await as(db, OWNER, 'owner@example.com');
   await one(db, 'select company_settings_set($1, $2::jsonb)', [cid, JSON.stringify({ keep_back: true })]);
+  await as(db, MGR, 'mgr@example.com');
   await fails(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 2.5 }])], /whole number/);
   assert.equal(await one(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 20 }])]), 1);
   let st = await stockOf(db, cid, it.id);
@@ -152,7 +155,8 @@ test('Kept back: held out of Can sell, never below zero; managers only; logged',
   assert.equal(+(await stockOf(db, cid, it.id)).can_sell, 0, 'never below zero');
   assert.equal(await one(db, 'select keep_back_set($1, $2::jsonb)', [cid, JSON.stringify([{ item_id: it.id, qty: 50 }])]), 0, 'same amount = nothing changed');
   assert.ok(await one(db, "select count(*) from change_log where what = 'kept back changed'") >= 2);
-  // Turned off: nothing is kept back, but the amount stays saved for next time.
+  // Turned off (owner): nothing is kept back, but the amount stays saved for next time.
+  await as(db, OWNER, 'owner@example.com');
   await one(db, 'select company_settings_set($1, $2::jsonb)', [cid, JSON.stringify({ keep_back: false })]);
   st = await stockOf(db, cid, it.id);
   assert.deepEqual([+st.kept_back, +st.can_sell], [0, 30]);

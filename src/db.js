@@ -374,6 +374,7 @@ export function makeFake(opts) {
         if (String(q.note || '').length > 300) throw new Error('The note is too long (300 letters at most)');
         p = Object.assign({}, p, { stmt: Object.assign({}, (c.settings || {}).stmt, q) });
       }
+      if ('keep_back' in p && me2.role !== 'owner') throw new Error('Only owners can turn Kept back on or off');
       if ('keep_back' in p && typeof p.keep_back !== 'boolean') throw new Error('Turn Kept back on or off');
       if ('rcpt' in p) { const a = (p.rcpt || {}).after; if (!['ask', 'print', 'email', 'both', 'none'].includes(a)) throw new Error('Pick what happens after a payment'); }
       c.settings = Object.assign({}, c.settings, p);

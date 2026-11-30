@@ -617,12 +617,12 @@ export function makeStock(X) {
     S.busy = false;
   }
 
-  // ----- Settings → Stock (managers+ change it; saves when switched) -----
+  // ----- Settings → Stock (only owners switch it; off by default; saves when switched) -----
   function setHtml() {
-    const on = kbOn(), dis = mgr() ? '' : ' disabled';
+    const on = kbOn(), dis = owner() ? '' : ' disabled';
     return '<div class="card"><h2>Kept back</h2>' +
       '<label class="lrk"><input type="checkbox" id="ss-kb"' + (on ? ' checked' : '') + dis + ' data-guide="settings-stock-keep-back"> <span><b>Keep some stock back from the ordering app</b></span></label>' +
-      '<p class="sm mut">For counting mistakes: the app won’t offer the last few you choose, so two stores can’t buy the same last carton. The Counter can still sell them. You set the amounts on Stock → Stock.</p>' +
+      '<p class="sm mut">For counting mistakes: the app won’t offer the last few you choose, so two stores can’t buy the same last carton. The Counter can still sell them. You set the amounts on Stock → Stock.' + (owner() ? '' : ' Only owners can turn this on or off.') + '</p>' +
       (on ? '' : '<p class="sm mut">Off: nothing is kept back. Amounts you set before stay saved for when you turn it back on.</p>') + '</div>';
   }
   function bindSet() {

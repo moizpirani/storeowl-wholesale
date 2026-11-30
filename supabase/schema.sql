@@ -2273,6 +2273,7 @@ begin
     if coalesce(p->'rcpt'->>'after','print') not in ('ask','print','email','both','none') then raise exception 'pick what happens after a payment'; end if;
     s := s || jsonb_build_object('rcpt', jsonb_build_object('after', coalesce(p->'rcpt'->>'after','print'))); end if;
   if p ? 'keep_back' then
+    if r <> 'owner' then raise exception 'only owners can turn Kept back on or off'; end if;
     if jsonb_typeof(p->'keep_back') <> 'boolean' then raise exception 'turn Kept back on or off'; end if;
     s := s || jsonb_build_object('keep_back', p->'keep_back'); end if;
   update companies set settings = settings || s where id = p_company;
