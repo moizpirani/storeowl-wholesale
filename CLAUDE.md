@@ -251,8 +251,8 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   - Tests: `db-stock`, `ui-stock`. Still to come in Phase 4: ~~Counts~~ (built, below), photo / PDF reading, forwarded emails, supplier
     files (save each line's single UPC + units a case onto the item, sells = false — Moiz Nov 27), scan the boxes, Home "Needs you"
     for costs to check, kept back (safety buffer). Later test only: box barcode on an EDI line when there's no single barcode.
-- **Phase 4, part 4 = Counts (built 2026-11-29, Moiz approved the 3 pictures, then "yes"; NOT on test yet — branch `phase4-counts`; database
-  section "Phase 4, part 3" at the end of schema.sql, not yet run on the test database):** `src/counts.js` (Stock → Counts, hooked from
+- **Phase 4, part 4 = Counts (built 2026-11-29, Moiz approved the 3 pictures, then "yes"; ON TEST since 2026-11-29, Moiz: "yes" to putting it
+  on test; migration `phase4_counts_2026_11_29` on the test database = schema.sql section "Phase 4, part 3"):** `src/counts.js` (Stock → Counts, hooked from
   `src/stock.js`: `S.cn` = counting screen, `S.ck` = check screen, `S.cs` = category window). Start: **Starting count** (everything; "Do this
   first" until one is saved) · **A shelf or category** (category + optional shelf note) · **Count these** (items below zero) · **One item**.
   **Anyone counts, blind** (no "was" reaches staff or the counting screen); scan / search → one box per size you sell, biggest first
