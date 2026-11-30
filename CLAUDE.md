@@ -267,7 +267,7 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   `count_line` / `count_send` / `count_get` / `counts_list` (staff+), `count_finish(save | back)` (managers+), `count_cancel` (managers, or
   the starter while counting); History lines "count …". No camera scanning yet (a phone types or uses a Bluetooth scanner; camera comes with
   "scan the boxes"). Tests: `db-counts`, `ui-counts`.
-- **Phase 4, part 5 = Kept back (built 2026-11-30, Moiz approved the pictures; database section "Phase 4, part 4" at the end of schema.sql):**
+- **Phase 4, part 5 = Kept back (built 2026-11-30, Moiz approved the pictures; ON TEST since 2026-11-30, Moiz: "put it on test"; migration `phase4_kept_back_2026_11_30` on the test database = schema.sql section "Phase 4, part 4"):**
   Moiz: it's a nice-to-have, so it's **off by default** and **only owners turn it on or off** (Settings → **Stock** tab, `stk.setHtml`,
   setting `keep_back` true/false in `company_settings_set`). When on: Stock → Stock gets a **Kept back** column (managers+ tap it → window
   `S.kb`, amount in the item's main size, saved in the smallest unit as `items.keep_back` via `keep_back_set`, managers+, logged "kept back
