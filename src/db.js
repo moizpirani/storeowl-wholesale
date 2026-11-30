@@ -127,6 +127,22 @@ export function makeDb(sb) {
     receivingUndo: (id, r) => rpc('receiving_undo', { p_company: id, p_id: r }),
     stock: (id) => rpc('stock_list', { p_company: id }),
     keepBack: (id, lines) => rpc('keep_back_set', { p_company: id, p: lines }),
+    // Phase 5: the ordering app — the wholesaler's side
+    storePeople: (id, cust) => rpc('store_people_list', { p_company: id, p_customer: cust }),
+    storePersonPut: (id, cust, p) => rpc('store_person_put', { p_company: id, p_customer: cust, p }),
+    storePersonRemove: (id, pid) => rpc('store_person_remove', { p_company: id, p_id: pid }),
+    customerAppSet: (id, cust, p) => rpc('customer_app_set', { p_company: id, p_customer: cust, p }),
+    orders: (id, tab) => rpc('orders_list', { p_company: id, p_tab: tab }),
+    ordersCounts: (id) => rpc('orders_counts', { p_company: id }),
+    orderSet: (id, sale, act, p) => rpc('order_set', { p_company: id, p_sale: sale, p_act: act, p: p || {} }),
+    // … and the store's side (signed in with a phone)
+    appAccounts: () => rpc('app_accounts'),
+    appCatalog: (id, cust) => rpc('app_catalog', { p_company: id, p_customer: cust }),
+    appOrderSend: (id, cust, p) => rpc('app_order_send', { p_company: id, p_customer: cust, p }),
+    appOrders: (id, cust) => rpc('app_orders', { p_company: id, p_customer: cust }),
+    appPeople: (id, cust) => rpc('app_people', { p_company: id, p_customer: cust }),
+    appPersonPut: (id, cust, p) => rpc('app_person_put', { p_company: id, p_customer: cust, p }),
+    appPersonRemove: (id, cust, pid) => rpc('app_person_remove', { p_company: id, p_customer: cust, p_id: pid }),
     // Phase 4, part 3: counts.
     counts: (id) => rpc('counts_list', { p_company: id }),
     countGet: (id, c) => rpc('count_get', { p_company: id, p_count: c }),
@@ -150,6 +166,9 @@ export function makeDb(sb) {
 }
 
 // Database messages in plain words.
+// A US phone number as 10 digits (drops a leading 1 and anything that isn't a digit) — same as the database's _phone10.
+export function phone10(v) { const d = String(v || '').replace(/\D/g, ''); return d.length === 11 && d[0] === '1' ? d.slice(1) : d; }
+
 export function plain(m) {
   m = String(m || '');
   if (/rate limit|security purposes/i.test(m)) return 'Too many codes asked for. Wait a minute and try again.';
@@ -163,8 +182,8 @@ export function plain(m) {
 // ----- pretend backend -----
 export function makeFake(opts) {
   opts = opts || {};
-  let me = opts.signedIn ? { email: opts.signedIn } : null;
-  const S = { companies: [], members: [], invites: [], log: [], items: [], customers: [], notes: [], imports: [], sales: [], upcs: [], payments: [], applies: [], deposits: [], suppliers: [], supItems: [], recvs: [], counts: [], countLines: [], countMoves: [] };
+  let me = opts.signedIn ? { email: opts.signedIn } : opts.phone ? { phone: phone10(opts.phone) } : null;
+  const S = { companies: [], members: [], invites: [], log: [], items: [], customers: [], notes: [], imports: [], sales: [], upcs: [], payments: [], applies: [], deposits: [], suppliers: [], supItems: [], recvs: [], counts: [], countLines: [], countMoves: [], people: [] };
   let n = 0;
   const id = () => 'c' + (++n);
   const uid = (email) => 'u-' + email;
@@ -244,6 +263,42 @@ export function makeFake(opts) {
       .forEach((x) => x.lines.forEach((l) => { if (l.size_id && +l.shipped > 0 && l.unit_price != null) out[l.size_id] = l.unit_price; }));
     return out;
   }
+  // ----- Phase 5 helpers (same rules as the database) -----
+  const personOut = (sp) => ({ id: sp.id, customer_id: sp.customer_id, phone: sp.phone, name: sp.name, role: sp.role, added_by: sp.added_by, added_at: sp.added_at, invited_at: sp.invited_at || null, last_order_at: sp.last_order_at || null });
+  const peopleOf = (cust) => S.people.filter((x) => x.customer_id === cust && !x.removed_at).sort((a, b) => (a.role === 'owner' ? -1 : b.role === 'owner' ? 1 : a.added_at < b.added_at ? -1 : 1));
+  const owesNow = (c) => custOut(c).owes;
+  function priceLines(cid, level, lines) {
+    const pr = priceSale(lines, S.items.filter((x) => x.company_id === cid), level);
+    const gone = pr.lines.find((l) => l.missing === 'gone'); if (gone) throw new Error('An item on this order isn’t in the list any more');
+    const ns = pr.lines.find((l) => l.missing === 'notsold'); if (ns) throw new Error(ns.name + ' (' + ns.size + ') isn’t a size you sell');
+    const np = pr.lines.find((l) => l.missing === 'price'); if (np) throw new Error(np.name + ' (' + np.size + ') has no price for this store');
+    return { lines: pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; }), total: pr.total, units: pr.count };
+  }
+  function storeMe(cid, cust) {
+    if (!me || !me.phone) throw new Error('Sign in with your phone');
+    const sp = S.people.find((x) => x.company_id === cid && x.customer_id === cust && x.phone === me.phone && !x.removed_at);
+    if (!sp) throw new Error('This number isn’t set up with this wholesaler');
+    const c = S.customers.find((x) => x.id === cust);
+    if (!c || !c.active || !(c.app || {}).on) throw new Error('Ordering in the app is turned off for this store');
+    return sp;
+  }
+  function orderFlags(c, total) {
+    const f = [];
+    if (+c.credit_limit > 0 && owesNow(c) + total > +c.credit_limit) f.push({ k: 'credit', t: 'Over credit limit' });
+    if (['cod', 'advance'].includes(c.terms)) f.push({ k: 'cash', t: c.terms === 'cod' ? 'Cash on delivery' : 'Pays in advance' });
+    return f;
+  }
+  const appOrderOut = (x) => ({ id: x.id, order_no: x.order_no, status: x.status, how: x.how, note: x.note, lines: copy(x.lines), total: x.total, units: x.units, flags: copy(x.flags || []),
+    by: x.by_name, created_at: x.created_at, approved_at: x.approved_at || null, ready_at: x.ready_at || null, posted_at: x.posted_at || null, number: x.number || null, decline_why: x.decline_why || '', parent_id: x.parent_id || null });
+  const orderOut = (x) => Object.assign(saleOut(x), { person: ((S.people.find((p) => p.id === x.person_id) || {}).name) || null });
+  function backorder(cid, x) {
+    const bl = x.lines.filter((l) => +l.ordered > +l.shipped).map((l) => ({ size_id: l.size_id, ordered: l.ordered - l.shipped, shipped: l.ordered - l.shipped }));
+    if (!bl.length) return;
+    const c = S.customers.find((y) => y.id === x.customer_id), pr = priceLines(cid, c.level, bl), now = new Date().toISOString();
+    S.sales.push({ id: id(), company_id: cid, customer_id: x.customer_id, status: 'backorder', kind: 'invoice', source: 'app', by_name: x.by_name, how: x.how, note: '', flags: [], lines: pr.lines, total: pr.total, units: pr.units,
+      person_id: x.person_id, parent_id: x.id, order_no: x.order_no, created_at: now, updated_at: now, number: null, why: '', lic_reason: '' });
+    log(cid, 'backorder made', { customer: x.customer_id, order: x.order_no, total: pr.total });
+  }
   function saleOut(x) {
     const o = copy(x); delete o.company_id; o.kind = o.kind || 'invoice';
     const c = S.customers.find((y) => y.id === x.customer_id) || {};
@@ -272,6 +327,15 @@ export function makeFake(opts) {
       me = { email }; listeners.forEach((f) => f(me));
     },
     async signOut() { me = null; listeners.forEach((f) => f(null)); },
+    // Pretend only: act as someone else (an email, or {phone}) without signing in — for tests and the demo.
+    _as(who) { me = typeof who === 'string' ? { email: who } : who && who.phone ? { phone: phone10(who.phone) } : null; },
+    // The store app signs in with a phone: a text code (pretend: always 123456).
+    async sendPhoneCode(ph) { const d = phone10(ph); if (!/^\d{10}$/.test(d)) throw new Error('Type your 10-digit cell number'); api.lastCode = '123456'; api.codeFor = d; },
+    async verifyPhoneCode(ph, code) {
+      const d = phone10(ph);
+      if (code !== '123456' || d !== api.codeFor) throw new Error('That code is wrong or too old. Ask for a new one.');
+      me = { phone: d }; listeners.forEach((f) => f(me));
+    },
     async myCompanies() {
       if (!me) throw new Error('Not signed in');
       S.invites.filter((x) => x.email === me.email).forEach((x) => {
@@ -375,6 +439,12 @@ export function makeFake(opts) {
         p = Object.assign({}, p, { stmt: Object.assign({}, (c.settings || {}).stmt, q) });
       }
       if ('keep_back' in p && me2.role !== 'owner') throw new Error('Only owners can turn Kept back on or off');
+      if ('stock' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change what the ordering app shows');
+        const lo = (p.stock || {}).low; if (lo != null && !(+lo >= 0 && +lo <= 999)) throw new Error('Low can be 0 to 999');
+        p = Object.assign({}, p, { stock: Object.assign({}, (c.settings || {}).stock, p.stock) }); }
+      if ('app' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change how the ordering app looks');
+        if (!/^(#[0-9A-Fa-f]{6})?$/.test((p.app || {}).color || '')) throw new Error('Pick a color');
+        p = Object.assign({}, p, { app: Object.assign({}, (c.settings || {}).app, p.app) }); }
       if ('keep_back' in p && typeof p.keep_back !== 'boolean') throw new Error('Turn Kept back on or off');
       if ('rcpt' in p) { const a = (p.rcpt || {}).after; if (!['ask', 'print', 'email', 'both', 'none'].includes(a)) throw new Error('Pick what happens after a payment'); }
       c.settings = Object.assign({}, c.settings, p);
@@ -646,7 +716,7 @@ export function makeFake(opts) {
       S.sales.filter((s) => s.company_id === cid).forEach((s) => (s.lines || []).forEach((l) => {
         const f = l.size_id && nOf(l.size_id); if (!f || l.other) return;
         if (s.status === 'posted' && (s.kind !== 'credit' || ['wrong', 'notordered'].includes(l.reason))) on[f.it.id] = (on[f.it.id] || 0) - l.shipped * f.n;
-        if (s.kind !== 'credit' && ['suspended', 'review'].includes(s.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n;
+        if (s.kind !== 'credit' && ['suspended', 'review', 'held', 'ready'].includes(s.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n;
       }));
       S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; last[x.item_id] = x.at; });
       const kbOn = !!((S.companies.find((x) => x.id === cid) || {}).settings || {}).keep_back;
@@ -743,7 +813,8 @@ export function makeFake(opts) {
       if (!['suspend', 'review', 'complete', 'cancel'].includes(p.action)) throw new Error('Unknown action');
       let s = p.id && S.sales.find((x) => x.id === p.id && x.company_id === cid);
       if (p.id && !s) throw new Error('Sale not found');
-      if (s && !['suspended', 'review'].includes(s.status)) throw new Error('This sale is already ' + (s.status === 'posted' ? 'an invoice' : s.status === 'void' ? 'void' : 'cancelled'));
+      if (s && !['suspended', 'review', 'held', 'ready'].includes(s.status)) throw new Error('This sale is already ' + (s.status === 'posted' ? 'an invoice' : s.status === 'void' ? 'void' : s.status === 'ordered' ? 'waiting to be approved' : s.status));
+      if (s && ['held', 'ready'].includes(s.status) && ['review', 'cancel'].includes(p.action)) throw new Error('An app order is declined from the Orders page');
       if (s && s.status === 'review' && m.role === 'staff') throw new Error('An owner or manager finishes sales sent for review');
       if (p.action === 'cancel') {
         if (!s) throw new Error('Nothing to cancel');
@@ -751,9 +822,10 @@ export function makeFake(opts) {
         log(cid, 'sale cancelled', { sale: s.id, customer: s.customer_id, total: s.total });
         return saleOut(s);
       }
-      const cu = S.customers.find((x) => x.id === (p.customer_id || (s && s.customer_id)) && x.company_id === cid);
+      const cu = S.customers.find((x) => x.id === ((s && ['held', 'ready'].includes(s.status) && s.customer_id) || p.customer_id || (s && s.customer_id)) && x.company_id === cid);
       if (!cu) throw new Error('Pick a customer');
       if (!(p.lines || []).length) throw new Error('Scan at least one item');
+      const wasApp = s && ['held', 'ready'].includes(s.status);
       const kind = (s && s.kind) || p.kind || 'invoice';
       let pr;
       if (kind === 'credit') {
@@ -774,16 +846,177 @@ export function makeFake(opts) {
       Object.assign(s, { customer_id: cu.id, lines: pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; }),
         total: pr.total, units: pr.count, updated_at: now });
       if (String(p.lic_reason || '').trim()) s.lic_reason = p.lic_reason.trim().slice(0, 200);
-      if (p.action === 'suspend') { s.status = 'suspended'; log(cid, 'sale suspended', { sale: s.id, customer: cu.id, total: s.total }); }
+      if (p.action === 'suspend') { if (!wasApp) s.status = 'suspended'; log(cid, 'sale suspended', { sale: s.id, customer: cu.id, total: s.total }); }
       else if (p.action === 'review') { s.status = 'review'; s.why = p.why.trim().slice(0, 300); s.sent_at = now; log(cid, 'sale sent for review', { sale: s.id, customer: cu.id, why: s.why, total: s.total }); }
       else {
         const co = S.companies.find((x) => x.id === cid);
         co.next_invoice = co.next_invoice || 1001;
         s.invoice_date = s.status === 'review' ? (s.sent_at || now).slice(0, 10) : now.slice(0, 10);
         s.number = co.next_invoice++; s.status = 'posted'; s.posted_at = now; s.posted_by = who;
-        log(cid, kind === 'credit' ? 'credit memo posted' : 'invoice posted', { sale: s.id, number: s.number, customer: cu.id, total: s.total, license_reason: s.lic_reason || null });
+        log(cid, kind === 'credit' ? 'credit memo posted' : s.source === 'app' ? 'app order completed' : 'invoice posted', { sale: s.id, number: s.number, customer: cu.id, total: s.total, order: s.order_no, license_reason: s.lic_reason || null });
+        if (wasApp) backorder(cid, s);
       }
       return saleOut(s);
+    },
+    // ----- Phase 5: the ordering app (same rules as the database) -----
+    async storePeople(cid, cust) { need(cid, 'staff'); return peopleOf(cust).filter((x) => x.company_id === cid).map(personOut); },
+    async storePersonPut(cid, cust, p) {
+      const m = need(cid, 'manager');
+      const c = S.customers.find((x) => x.id === cust && x.company_id === cid); if (!c) throw new Error('Customer not found');
+      const ph = phone10(p.phone); let rl = p.role || 'orders';
+      if (!/^\d{10}$/.test(ph)) throw new Error('Type a 10-digit phone number');
+      if (!['owner', 'account', 'orders'].includes(rl)) throw new Error('Pick what they can see');
+      if (!String(p.name || '').trim()) throw new Error('Type their name');
+      if (peopleOf(cust).some((x) => x.phone === ph && x.id !== p.id)) throw new Error('That phone is already on this store');
+      let sp;
+      if (!p.id) {
+        if (!peopleOf(cust).length) rl = 'owner';
+        sp = { id: id(), company_id: cid, customer_id: cust, phone: ph, name: String(p.name).trim().slice(0, 60), role: rl, added_by: m.name || me.email, added_at: new Date().toISOString() };
+        S.people.push(sp); if (!(c.app || {}).on) c.app = Object.assign({}, c.app, { on: true });
+        log(cid, 'app person added', { customer: cust, name: sp.name, phone: ph, role: sp.role });
+      } else {
+        sp = peopleOf(cust).find((x) => x.id === p.id); if (!sp) throw new Error('Person not found');
+        Object.assign(sp, { phone: ph, name: String(p.name).trim().slice(0, 60), role: rl });
+        log(cid, 'app person changed', { customer: cust, name: sp.name, phone: ph, role: sp.role });
+      }
+      return personOut(sp);
+    },
+    async storePersonRemove(cid, pid) {
+      need(cid, 'manager');
+      const sp = S.people.find((x) => x.id === pid && x.company_id === cid && !x.removed_at); if (!sp) throw new Error('Person not found');
+      sp.removed_at = new Date().toISOString(); log(cid, 'app person removed', { customer: sp.customer_id, name: sp.name, phone: sp.phone });
+    },
+    async customerAppSet(cid, cust, p) {
+      need(cid, 'manager');
+      const c = S.customers.find((x) => x.id === cust && x.company_id === cid); if (!c) throw new Error('Customer not found');
+      const a = {}; ['on', 'approve', 'pickup', 'delivery', 'day'].forEach((k) => { if (k in (p || {})) a[k] = p[k]; });
+      if (String(a.day || '').length > 40) throw new Error('The delivery day is too long');
+      c.app = Object.assign({}, c.app, a); log(cid, 'app settings changed', { customer: cust, after: c.app });
+      return copy(c.app);
+    },
+    async orders(cid, tab) {
+      need(cid, 'staff');
+      const ago = Date.now() - 60 * 86400000;
+      const pick = { new: ['ordered'], held: ['held'], ready: ['ready'], back: ['backorder'] }[tab];
+      return S.sales.filter((x) => x.company_id === cid && x.source === 'app' && (pick ? pick.includes(x.status) : ['posted', 'void', 'declined', 'cancelled'].includes(x.status) && Date.parse(x.updated_at) > ago))
+        .sort((a, b) => (tab === 'done' ? (a.updated_at < b.updated_at ? 1 : -1) : (a.created_at > b.created_at ? 1 : -1))).map(orderOut);
+    },
+    async ordersCounts(cid) {
+      need(cid, 'staff');
+      const L = S.sales.filter((x) => x.company_id === cid && x.source === 'app'), n = (st) => L.filter((x) => x.status === st).length;
+      return { new: n('ordered'), held: n('held'), ready: n('ready'), back: n('backorder') };
+    },
+    async orderSet(cid, sale, act, p) {
+      const m = need(cid, 'staff'); p = p || {};
+      const x = S.sales.find((y) => y.id === sale && y.company_id === cid && y.source === 'app'); if (!x) throw new Error('Order not found');
+      const c = S.customers.find((y) => y.id === x.customer_id), who = m.name || me.email, now = new Date().toISOString();
+      if (['approve', 'decline', 'change'].includes(act) && m.role === 'staff') throw new Error('Only a manager or owner can do this');
+      if (act === 'approve') {
+        if (!['ordered', 'backorder'].includes(x.status)) throw new Error('This order is already ' + x.status);
+        Object.assign(x, { status: 'held', approved_at: now, approved_by: who, updated_at: now });
+        log(cid, 'app order approved', { sale: x.id, order: x.order_no, customer: x.customer_id, flags: x.flags });
+      } else if (act === 'decline') {
+        if (!['ordered', 'held', 'ready', 'backorder'].includes(x.status)) throw new Error('This order is already ' + x.status);
+        if (!String(p.why || '').trim()) throw new Error('Say why, so the store knows');
+        Object.assign(x, { status: 'declined', decline_why: p.why.trim().slice(0, 200), updated_at: now });
+        log(cid, 'app order declined', { sale: x.id, order: x.order_no, customer: x.customer_id, why: x.decline_why });
+      } else if (act === 'ready' || act === 'change') {
+        if (act === 'ready' && !['held', 'ready'].includes(x.status)) throw new Error('This order is already ' + x.status);
+        if (act === 'change' && !['held', 'ready', 'ordered', 'backorder'].includes(x.status)) throw new Error('This order is already ' + x.status);
+        let nl;
+        if (act === 'ready') nl = x.lines.map((l) => { const g = (p.lines || []).find((y) => y.size_id === l.size_id); const sh = g ? +g.shipped : +l.shipped;
+          if (!(sh >= 0 && sh <= +l.ordered)) throw new Error('Shipped can be 0 to what they ordered'); return { size_id: l.size_id, ordered: +l.ordered, shipped: sh }; });
+        else { nl = p.lines || []; if (!nl.length) throw new Error('An order needs at least one item'); }
+        const pr = priceLines(cid, c.level, nl);
+        Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, updated_at: now });
+        if (act === 'ready') { x.status = 'ready'; x.ready_at = now; }
+        log(cid, act === 'ready' ? 'app order ready' : 'app order changed', { sale: x.id, order: x.order_no, customer: x.customer_id, total: x.total });
+      } else if (act === 'unready') {
+        if (x.status !== 'ready') throw new Error('This order isn’t marked ready');
+        Object.assign(x, { status: 'held', ready_at: null, updated_at: now });
+      } else throw new Error('Unknown action');
+      return orderOut(x);
+    },
+    // the store's side
+    async appAccounts() {
+      if (!me || !me.phone) throw new Error('Sign in with your phone');
+      return S.people.filter((x) => x.phone === me.phone && !x.removed_at).map((sp) => {
+        const c = S.customers.find((y) => y.id === sp.customer_id), co = S.companies.find((y) => y.id === sp.company_id);
+        if (!c || !c.active || !(c.app || {}).on) return null;
+        const ap = ((co.settings || {}).app) || {};
+        return { company_id: co.id, company: co.name, color: ap.color || '', logo: ap.logo || '', phone: co.phone || '', customer_id: c.id, store: c.name, store_no: c.store_no || '', acct: c.acct_no || '', person_id: sp.id, name: sp.name, role: sp.role };
+      }).filter(Boolean).sort((a, b) => (a.company + a.store).localeCompare(b.company + b.store));
+    },
+    async appCatalog(cid, cust) {
+      const sp = storeMe(cid, cust), c = S.customers.find((x) => x.id === cust), co = S.companies.find((x) => x.id === cid);
+      const st = co.settings || {}, exact = !!(st.stock || {}).exact, low = (st.stock || {}).low == null ? 5 : +(st.stock || {}).low;
+      const kbOn = !!st.keep_back, on = {}, aside = {};
+      const nOf = (sid) => { for (const it of S.items) for (const z of it.sizes) if (z.id === sid) return { it, n: z.n }; return null; };
+      S.recvs.filter((r) => r.company_id === cid && r.status === 'received').forEach((r) => r.lines.forEach((l) => { on[l.item_id] = (on[l.item_id] || 0) + l.qty * l.per * l.n; }));
+      S.sales.filter((x) => x.company_id === cid).forEach((x) => (x.lines || []).forEach((l) => { const f = l.size_id && nOf(l.size_id); if (!f || l.other) return;
+        if (x.status === 'posted' && (x.kind !== 'credit' || ['wrong', 'notordered'].includes(l.reason))) on[f.it.id] = (on[f.it.id] || 0) - l.shipped * f.n;
+        if (x.kind !== 'credit' && ['suspended', 'review', 'held', 'ready'].includes(x.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n; }));
+      S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; });
+      const lv = String(c.level);
+      const items = S.items.filter((it) => it.company_id === cid && it.active !== false).map((it) => {
+        const sz = it.sizes.filter((z) => z.sells !== false && z.prices && z.prices[lv] != null);
+        if (!sz.length) return null;
+        const main = it.sizes.filter((z) => z.sells !== false)[0] || sz[0], n = Math.max(main.n || 1, 1);
+        const can = Math.max((on[it.id] || 0) - (aside[it.id] || 0) - (kbOn ? (it.keep_back || 0) : 0), 0);
+        return { id: it.id, name: it.name, category: it.category, photo: it.photo || null, photo_url: it.photo_url || null, unit: it.unit, stock: exact ? Math.floor(can / n) : null,
+          tag: can <= 0 ? 'out' : can <= low * n ? 'low' : 'in',
+          sizes: sz.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc || '', upcs: (z.upcs || []).slice(), price: +z.prices[lv], breaks: copy(z.breaks || []) })),
+          single: ((it.sizes.find((z) => z.n === 1 && z.upc)) || {}).upc || '', break_group: it.break_group || '' };
+      }).filter(Boolean).sort((a, b) => (a.category === b.category ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.category < b.category ? -1 : 1));
+      return { store: { name: c.name, store_no: c.store_no || '', state: c.state || '', terms: c.terms || '', app: copy(c.app || {}), licenses: copy(c.licenses || []), tobacco: c.tobacco !== false },
+        me: personOut(sp), owes: sp.role !== 'orders' ? owesNow(c) : null,
+        company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact }, items };
+    },
+    async appOrderSend(cid, cust, p) {
+      const sp = storeMe(cid, cust), c = S.customers.find((x) => x.id === cust), co = S.companies.find((x) => x.id === cid);
+      const nl = (p.lines || []).filter((l) => +l.qty > 0).map((l) => ({ size_id: l.size_id, ordered: +l.qty, shipped: +l.qty }));
+      if (!nl.length) throw new Error('Add at least one item');
+      if (nl.length > 300) throw new Error('That’s too many items for one order');
+      const how = p.how || 'pickup'; if (!['pickup', 'delivery'].includes(how)) throw new Error('Pick pickup or delivery');
+      const pr = priceLines(cid, c.level, nl), fl = orderFlags(c, pr.total);
+      const auto = (c.app || {}).approve === false && !fl.length, now = new Date().toISOString();
+      co.next_order = co.next_order || 1001;
+      const x = { id: id(), company_id: cid, customer_id: cust, status: auto ? 'held' : 'ordered', kind: 'invoice', source: 'app', by_name: sp.name, how, note: String(p.note || '').trim().slice(0, 300),
+        lines: pr.lines, total: pr.total, units: pr.units, flags: fl, person_id: sp.id, order_no: co.next_order++, created_at: now, updated_at: now, number: null, why: '', lic_reason: '',
+        approved_at: auto ? now : null, approved_by: auto ? 'Approved by itself' : '' };
+      S.sales.push(x); sp.last_order_at = now;
+      log(cid, 'app order sent', { sale: x.id, order: x.order_no, customer: cust, by: sp.name, total: x.total, flags: fl });
+      return appOrderOut(x);
+    },
+    async appOrders(cid, cust) {
+      const sp = storeMe(cid, cust), ago = Date.now() - 60 * 86400000, open = ['ordered', 'held', 'ready', 'backorder'];
+      return S.sales.filter((x) => x.company_id === cid && x.customer_id === cust && x.source === 'app' && (sp.role !== 'orders' || x.person_id === sp.id) && (open.includes(x.status) || Date.parse(x.updated_at) > ago))
+        .sort((a, b) => (open.includes(a.status) !== open.includes(b.status) ? (open.includes(a.status) ? -1 : 1) : a.created_at < b.created_at ? 1 : -1)).map(appOrderOut);
+    },
+    async appPeople(cid, cust) { const sp = storeMe(cid, cust); if (sp.role !== 'owner') throw new Error('Only the store owner can see this'); return peopleOf(cust).map(personOut); },
+    async appPersonPut(cid, cust, p) {
+      const mine = storeMe(cid, cust); if (mine.role !== 'owner') throw new Error('Only the store owner can add people');
+      const ph = phone10(p.phone), rl = p.role || 'orders';
+      if (!['account', 'orders'].includes(rl)) throw new Error('Pick Orders only or Orders and account');
+      if (!/^\d{10}$/.test(ph)) throw new Error('Type a 10-digit phone number');
+      if (!String(p.name || '').trim()) throw new Error('Type their name');
+      if (p.id === mine.id) throw new Error('You can’t change yourself here');
+      if (peopleOf(cust).some((x) => x.phone === ph && x.id !== p.id)) throw new Error('That phone is already on this store');
+      if (!p.id) {
+        if (peopleOf(cust).length >= 20) throw new Error('A store can have up to 20 people');
+        S.people.push({ id: id(), company_id: cid, customer_id: cust, phone: ph, name: String(p.name).trim().slice(0, 60), role: rl, added_by: mine.name + ' (store)', added_at: new Date().toISOString() });
+      } else {
+        const sp = peopleOf(cust).find((x) => x.id === p.id && x.role !== 'owner'); if (!sp) throw new Error('Person not found');
+        Object.assign(sp, { phone: ph, name: String(p.name).trim().slice(0, 60), role: rl });
+      }
+      log(cid, p.id ? 'app person changed' : 'app person added', { customer: cust, name: p.name, phone: ph, role: rl, by_store: mine.name });
+      return peopleOf(cust).map(personOut);
+    },
+    async appPersonRemove(cid, cust, pid) {
+      const mine = storeMe(cid, cust); if (mine.role !== 'owner') throw new Error('Only the store owner can remove people');
+      const sp = peopleOf(cust).find((x) => x.id === pid && x.role !== 'owner'); if (!sp) throw new Error('Person not found');
+      sp.removed_at = new Date().toISOString(); log(cid, 'app person removed', { customer: cust, name: sp.name, phone: sp.phone, by_store: mine.name });
+      return peopleOf(cust).map(personOut);
     },
     async customerOpen(cid, cust) {
       need(cid, 'staff');

@@ -61,6 +61,26 @@ export async function seedDemo(db) {
     await db.settingsSet(c.id, { keep_back: true });
     await db.keepBack(c.id, [{ item_id: mb.id, qty: 20 }, { item_id: sn.id, qty: 20 }]);
   }
+  // Ordering app: people at two stores, and app orders in each step (pictures only).
+  if (db._as && !(import.meta.env && import.meta.env.VITE_FAKE_NOSTOCK)) {
+    const all = await db.items(c.id), sz = (nm) => all.find((x) => x.name === nm).sizes.find((y) => y.sells !== false).id;
+    await db.storePersonPut(c.id, may.id, { name: 'Raj Patel', phone: '8659924410' });
+    await db.storePersonPut(c.id, may.id, { name: 'Priya Patel', phone: '8659924411', role: 'account' });
+    await db.storePersonPut(c.id, may.id, { name: 'Dev (night manager)', phone: '8655550192', role: 'orders' });
+    await db.customerAppSet(c.id, may.id, { delivery: true, day: 'Monday' });
+    await db.storePersonPut(c.id, pow.id, { name: 'Sam Lee', phone: '8655550307' });
+    await db.storePersonPut(c.id, halls.id, { name: 'Ana Ruiz', phone: '8655550143' });
+    const me0 = 'moiz@example.com';
+    const send = async (ph, cust, lines, how, note) => { db._as({ phone: ph }); const o = await db.appOrderSend(c.id, cust, { lines, how, note }); db._as(me0); return o; };
+    const o1 = await send('8655550307', pow.id, [{ size_id: sz('Seneca Full Flavor Box'), qty: 6 }, { size_id: sz('Swisher Sweets Grape 2/$1.29'), qty: 4 }, { size_id: sz('ZYN Cool Mint 6 mg'), qty: 10 }], 'delivery', '');
+    await db.orderSet(c.id, o1.id, 'approve', {});
+    await send('8659924410', may.id, [{ size_id: sz('Seneca Full Flavor Box'), qty: 4 }, { size_id: sz('Marlboro Red Box'), qty: 4 }, { size_id: sz('Swisher Sweets Grape 2/$1.29'), qty: 3 }, { size_id: sz('ZYN Cool Mint 6 mg'), qty: 5 }], 'pickup', 'Please add 2 boxes of lighters if you have them');
+    await send('8655550192', may.id, [{ size_id: sz('Seneca Menthol Box'), qty: 2 }], 'pickup', '');
+    await send('8655550143', halls.id, [{ size_id: sz('Teton Red 100 Box'), qty: 3 }, { size_id: sz('Marlboro Red Box'), qty: 2 }], 'pickup', 'Coming by at 3');
+    const o4 = await send('8655550307', pow.id, [{ size_id: sz('Marlboro Red Box'), qty: 5 }], 'delivery', '');
+    await db.orderSet(c.id, o4.id, 'approve', {});
+    await db.orderSet(c.id, o4.id, 'ready', { lines: [{ size_id: sz('Marlboro Red Box'), shipped: 3 }] });
+  }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.
   const role = import.meta.env && import.meta.env.VITE_FAKE_ROLE;
   if (role && db.S) db.S.members.forEach((m) => { if (m.company_id === c.id) m.role = role; });

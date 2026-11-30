@@ -550,7 +550,7 @@ export function makeCatalog(X) {
       '<div class="kb"><span>Buys a week</span><b>—</b><small>No orders yet</small></div></div>';
     const licBad = iss.filter((x) => x.k !== 'credit').length;
     const nN = (c.notes || []).length;
-    const tabs = '<nav class="ctabs">' + [['overview', 'Overview'], ['account', 'Invoices & payments'], ['details', 'Details'], ['licenses', 'Licenses' + (licBad ? '<em>' + licBad + '</em>' : '')], ['prices', 'Prices'], ['notes', 'Notes' + (nN ? '<em class="g">' + nN + '</em>' : '')], ['history', 'History']]
+    const tabs = '<nav class="ctabs">' + [['overview', 'Overview'], ['account', 'Invoices & payments'], ['details', 'Details'], ['licenses', 'Licenses' + (licBad ? '<em>' + licBad + '</em>' : '')], ['prices', 'Prices'], ['app', 'Ordering app'], ['notes', 'Notes' + (nN ? '<em class="g">' + nN + '</em>' : '')], ['history', 'History']]
       .map((t) => '<button class="' + (S.tab === t[0] ? 'on' : '') + '" data-cutab="' + t[0] + '" data-guide="customers-page-tab">' + t[1] + '</button>').join('') + '</nav>';
     let body = '';
     if (S.tab === 'overview') body = custOverviewHtml(c);
@@ -560,6 +560,7 @@ export function makeCatalog(X) {
     if (S.tab === 'notes') body = custNotesHtml(c);
     if (S.tab === 'history') body = custHistHtml(c);
     if (S.tab === 'account') body = custAcctHtml(c);
+    if (S.tab === 'app') body = X.appTab().custTabHtml(c);
     return back + head + licBarHtml(c) + kpis + tabs + body;
   }
   // The orange bar on a customer whose needed license is missing or ended. Selling is never stopped.
@@ -896,6 +897,7 @@ export function makeCatalog(X) {
     if (q('#cu-edit')) q('#cu-edit').onclick = () => { S.tab = 'details'; X.render(); };
     $$('[data-cutab]').forEach((b) => { b.onclick = () => { S.tab = b.dataset.cutab; S.err = ''; X.render(); }; });
     if (S.tab === 'account' && A.cu.data) bindAcct();
+    if (S.tab === 'app' && A.cu.data) X.appTab().bindCustTab(A.cu.data);
     // Price level: hidden; Show reveals it for 5 seconds, without redrawing the page.
     const sh = q('#cu-lvshow');
     if (sh) sh.onclick = () => {

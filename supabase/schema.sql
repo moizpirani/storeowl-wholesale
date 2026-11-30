@@ -2276,6 +2276,14 @@ begin
     if r <> 'owner' then raise exception 'only owners can turn Kept back on or off'; end if;
     if jsonb_typeof(p->'keep_back') <> 'boolean' then raise exception 'turn Kept back on or off'; end if;
     s := s || jsonb_build_object('keep_back', p->'keep_back'); end if;
+  if p ? 'stock' then
+    if r <> 'owner' then raise exception 'only owners can change what the ordering app shows'; end if;
+    if coalesce((p->'stock'->>'low')::int, 5) not between 0 and 999 then raise exception 'low can be 0 to 999'; end if;
+    s := s || jsonb_build_object('stock', coalesce(before->'stock','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'stock') x(k, v) where k in ('exact','low'))); end if;
+  if p ? 'app' then
+    if r <> 'owner' then raise exception 'only owners can change how the ordering app looks'; end if;
+    if coalesce(p->'app'->>'color','') !~ '^(#[0-9A-Fa-f]{6})?$' then raise exception 'pick a color'; end if;
+    s := s || jsonb_build_object('app', coalesce(before->'app','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'app') x(k, v) where k in ('color','logo'))); end if;
   update companies set settings = settings || s where id = p_company;
   perform _log(p_company, 'settings changed', jsonb_build_object('before', before, 'after', s));
   return _company_json(p_company);
@@ -3260,3 +3268,453 @@ end $$;
 
 revoke execute on function keep_back_set(uuid,jsonb) from public, anon;
 grant execute on function keep_back_set(uuid,jsonb) to authenticated;
+
+-- =====================================================================
+-- Phase 5, part 1 (2026-11-30): the store ordering app — people at a store and app orders. Moiz approved the pictures, then
+-- "lets build it". Stores never pick a wholesaler: the wholesaler invites a store's phone numbers (Customers → a customer →
+-- Ordering app). A phone only ever sees the wholesalers that added it. App orders are never blocked: a missing license, being
+-- over the credit limit or cash only becomes a flag the wholesaler sees, and the order still goes.
+-- An app order is a sale with source = 'app':
+--   ordered (to approve) → held (approved; stock set aside) → ready (picked) → posted (the invoice, completed at pickup) ·
+--   declined · cancelled. Short items when it's completed become a new 'backorder' order for the same store.
+-- =====================================================================
+alter table sales drop constraint if exists sales_status_check;
+alter table sales add constraint sales_status_check check (status in ('suspended','review','posted','cancelled','void','ordered','held','ready','declined','backorder'));
+alter table sales add column if not exists source text not null default 'counter';
+alter table sales add column if not exists how text not null default '';          -- pickup | delivery (app orders)
+alter table sales add column if not exists note text not null default '';         -- the store's note
+alter table sales add column if not exists flags jsonb not null default '[]'::jsonb; -- [{k, t}] what the wholesaler should check
+alter table sales add column if not exists person_id uuid;                        -- who at the store sent it
+alter table sales add column if not exists approved_at timestamptz;
+alter table sales add column if not exists approved_by text not null default '';
+alter table sales add column if not exists ready_at timestamptz;
+alter table sales add column if not exists decline_why text not null default '';
+alter table sales add column if not exists parent_id uuid;                        -- a backorder's first order
+alter table sales add column if not exists order_no int;                          -- A-1001… for app orders
+alter table companies add column if not exists next_order int not null default 1001;
+create index if not exists sales_app on sales(company_id, source, status, created_at desc);
+
+-- Ordering app per store: {on: bool, approve: bool (default true), pickup: bool, delivery: bool, day: text}
+alter table customers add column if not exists app jsonb not null default '{}'::jsonb;
+
+create table if not exists store_people (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  customer_id uuid not null references customers(id) on delete cascade,
+  phone text not null check (phone ~ '^[0-9]{10}$'),
+  name text not null default '',
+  role text not null check (role in ('owner','account','orders')),
+  added_by text not null default '',
+  added_at timestamptz not null default now(),
+  invited_at timestamptz,
+  last_order_at timestamptz,
+  removed_at timestamptz
+);
+create unique index if not exists store_people_one on store_people(customer_id, phone) where removed_at is null;
+create index if not exists store_people_phone on store_people(phone) where removed_at is null;
+alter table store_people enable row level security;
+revoke all on store_people from anon, authenticated;
+
+-- A US phone number as 10 digits (drops a leading 1 and anything that isn't a digit).
+create or replace function _phone10(p text) returns text language sql immutable as $$
+  select case when length(d) = 11 and left(d, 1) = '1' then right(d, 10) else d end from (select regexp_replace(coalesce(p,''), '\D', '', 'g') d) x $$;
+
+-- The phone the signed-in person used (text-code sign in). Null for email sign in.
+create or replace function _my_phone() returns text language sql stable security definer set search_path = public as $$
+  select nullif(_phone10(coalesce(auth.jwt()->>'phone', '')), '') $$;
+
+create or replace function _person_json(sp store_people) returns jsonb language sql stable as $$
+  select jsonb_build_object('id', sp.id, 'customer_id', sp.customer_id, 'phone', sp.phone, 'name', sp.name, 'role', sp.role,
+    'added_by', sp.added_by, 'added_at', sp.added_at, 'invited_at', sp.invited_at, 'last_order_at', sp.last_order_at) $$;
+
+-- ----- the wholesaler's side -----
+create or replace function store_people_list(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'staff');
+  return coalesce((select jsonb_agg(_person_json(sp) order by case sp.role when 'owner' then 0 else 1 end, sp.added_at)
+    from store_people sp where sp.company_id = p_company and sp.customer_id = p_customer and sp.removed_at is null), '[]'::jsonb);
+end $$;
+
+-- Managers+ add or change a person. p = {id?, name, phone, role}. The first person added to a store is its owner.
+create or replace function store_person_put(p_company uuid, p_customer uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare sp store_people; ph text := _phone10(p->>'phone'); rl text := coalesce(nullif(p->>'role',''), 'orders'); sid uuid := nullif(p->>'id','')::uuid;
+begin
+  perform _need(p_company, 'manager');
+  if not exists (select 1 from customers where id = p_customer and company_id = p_company) then raise exception 'customer not found'; end if;
+  if ph !~ '^[0-9]{10}$' then raise exception 'type a 10-digit phone number'; end if;
+  if rl not in ('owner','account','orders') then raise exception 'pick what they can see'; end if;
+  if length(trim(coalesce(p->>'name',''))) = 0 then raise exception 'type their name'; end if;
+  if exists (select 1 from store_people where customer_id = p_customer and phone = ph and removed_at is null and id is distinct from sid) then
+    raise exception 'that phone is already on this store'; end if;
+  if sid is null then
+    if not exists (select 1 from store_people where customer_id = p_customer and removed_at is null) then rl := 'owner'; end if;
+    insert into store_people(company_id, customer_id, phone, name, role, added_by) values (p_company, p_customer, ph, left(trim(p->>'name'), 60), rl, _my_name(p_company)) returning * into sp;
+    update customers set app = app || '{"on": true}'::jsonb where id = p_customer and coalesce((app->>'on')::boolean, false) = false;
+    perform _log(p_company, 'app person added', jsonb_build_object('customer', p_customer, 'name', sp.name, 'phone', ph, 'role', sp.role));
+  else
+    update store_people set phone = ph, name = left(trim(p->>'name'), 60), role = rl where id = sid and company_id = p_company and customer_id = p_customer and removed_at is null returning * into sp;
+    if sp.id is null then raise exception 'person not found'; end if;
+    perform _log(p_company, 'app person changed', jsonb_build_object('customer', p_customer, 'name', sp.name, 'phone', ph, 'role', sp.role));
+  end if;
+  return _person_json(sp);
+end $$;
+
+create or replace function store_person_remove(p_company uuid, p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare sp store_people;
+begin
+  perform _need(p_company, 'manager');
+  update store_people set removed_at = now() where id = p_id and company_id = p_company and removed_at is null returning * into sp;
+  if sp.id is null then raise exception 'person not found'; end if;
+  perform _log(p_company, 'app person removed', jsonb_build_object('customer', sp.customer_id, 'name', sp.name, 'phone', sp.phone));
+end $$;
+
+-- Managers+ set a store's app choices: {on, approve, pickup, delivery, day}
+create or replace function customer_app_set(p_company uuid, p_customer uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare a jsonb;
+begin
+  perform _need(p_company, 'manager');
+  select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) into a from jsonb_each(coalesce(p, '{}'::jsonb)) x(k, v) where k in ('on','approve','pickup','delivery','day');
+  if a ? 'day' and length(coalesce(a->>'day','')) > 40 then raise exception 'the delivery day is too long'; end if;
+  update customers set app = app || a where id = p_customer and company_id = p_company returning app into a;
+  if a is null then raise exception 'customer not found'; end if;
+  perform _log(p_company, 'app settings changed', jsonb_build_object('customer', p_customer, 'after', a));
+  return a;
+end $$;
+
+-- What a store owes now (opening + posted invoices and credits − posted payments).
+create or replace function _owes_now(p_customer uuid) returns numeric language sql stable security definer set search_path = public as $$
+  select round(c.opening + coalesce((select sum(total) from sales where customer_id = c.id and status = 'posted'), 0)
+    - coalesce((select sum(amount) from payments where customer_id = c.id and status = 'posted'), 0), 2) from customers c where c.id = p_customer $$;
+
+-- Flags on an app order, worked out when it's sent (licenses are checked by the app and the Orders page from the customer's licenses).
+create or replace function _order_flags(c customers, p_total numeric) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(f), '[]'::jsonb) from (
+    select jsonb_build_object('k', 'credit', 't', 'Over credit limit') f where coalesce(c.credit_limit, 0) > 0 and _owes_now(c.id) + p_total > c.credit_limit
+    union all select jsonb_build_object('k', 'cash', 't', case c.terms when 'cod' then 'Cash on delivery' else 'Pays in advance' end) where c.terms in ('cod','advance')) x $$;
+
+-- The Orders page: app orders by tab. new = to approve · held = approved · ready · back = backorders · done = last 60 days.
+create or replace function orders_list(p_company uuid, p_tab text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'staff');
+  return coalesce((select jsonb_agg(_sale_json(s.id) || jsonb_build_object('person', (select sp.name from store_people sp where sp.id = s.person_id))
+      order by case when p_tab = 'done' then 0 else 1 end * extract(epoch from s.created_at), s.updated_at desc)
+    from sales s where s.company_id = p_company and s.source = 'app' and (
+      (p_tab = 'new' and s.status = 'ordered') or (p_tab = 'held' and s.status = 'held') or (p_tab = 'ready' and s.status = 'ready')
+      or (p_tab = 'back' and s.status = 'backorder')
+      or (p_tab = 'done' and s.status in ('posted','void','declined','cancelled') and s.updated_at > now() - interval '60 days'))), '[]'::jsonb);
+end $$;
+
+create or replace function orders_counts(p_company uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'staff');
+  return (select jsonb_build_object('new', count(*) filter (where status = 'ordered'), 'held', count(*) filter (where status = 'held'),
+    'ready', count(*) filter (where status = 'ready'), 'back', count(*) filter (where status = 'backorder'))
+    from sales where company_id = p_company and source = 'app');
+end $$;
+
+-- Work an app order. act: approve (managers+; to approve or a backorder → held) · decline (managers+, why) ·
+-- ready (anyone: picked; p.lines = [{size_id, shipped}] marks short items) · unready (back to held) ·
+-- change (managers+: new lines [{size_id, ordered, shipped}] on an order not yet completed).
+create or replace function order_set(p_company uuid, p_sale uuid, p_act text, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r text := _need(p_company, 'staff'); s sales; c customers; pr jsonb; who text := _my_name(p_company); l jsonb; nl jsonb := '[]'::jsonb; sh int;
+begin
+  select * into s from sales where id = p_sale and company_id = p_company and source = 'app' for update;
+  if s.id is null then raise exception 'order not found'; end if;
+  select * into c from customers where id = s.customer_id;
+  if p_act in ('approve','decline','change') and r = 'staff' then raise exception 'only a manager or owner can do this'; end if;
+  if p_act = 'approve' then
+    if s.status not in ('ordered','backorder') then raise exception 'this order is already %', s.status; end if;
+    update sales set status = 'held', approved_at = now(), approved_by = who, updated_at = now() where id = s.id;
+    perform _log(p_company, 'app order approved', jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', s.customer_id, 'flags', s.flags));
+  elsif p_act = 'decline' then
+    if s.status not in ('ordered','held','ready','backorder') then raise exception 'this order is already %', s.status; end if;
+    if length(trim(coalesce(p->>'why',''))) = 0 then raise exception 'say why, so the store knows'; end if;
+    update sales set status = 'declined', decline_why = left(trim(p->>'why'), 200), updated_at = now() where id = s.id;
+    perform _log(p_company, 'app order declined', jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', s.customer_id, 'why', trim(p->>'why')));
+  elsif p_act in ('ready','change') then
+    if s.status not in ('held','ready','ordered','backorder') or (p_act = 'ready' and s.status not in ('held','ready')) then raise exception 'this order is already %', s.status; end if;
+    if p_act = 'ready' then
+      for l in select * from jsonb_array_elements(s.lines) loop
+        sh := coalesce((select (x->>'shipped')::int from jsonb_array_elements(coalesce(p->'lines','[]'::jsonb)) x where x->>'size_id' = l->>'size_id' limit 1), (l->>'shipped')::int);
+        if sh < 0 or sh > (l->>'ordered')::int then raise exception 'shipped can be 0 to what they ordered'; end if;
+        nl := nl || jsonb_build_array(jsonb_build_object('size_id', l->>'size_id', 'ordered', (l->>'ordered')::int, 'shipped', sh));
+      end loop;
+    else nl := coalesce(p->'lines','[]'::jsonb);
+      if jsonb_array_length(nl) = 0 then raise exception 'an order needs at least one item'; end if;
+    end if;
+    pr := _sale_price(p_company, c.level, nl);
+    update sales set lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, updated_at = now(),
+      status = case when p_act = 'ready' then 'ready' else s.status end, ready_at = case when p_act = 'ready' then now() else ready_at end where id = s.id;
+    perform _log(p_company, case when p_act = 'ready' then 'app order ready' else 'app order changed' end, jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', s.customer_id, 'total', pr->'total'));
+  elsif p_act = 'unready' then
+    if s.status <> 'ready' then raise exception 'this order isn''t marked ready'; end if;
+    update sales set status = 'held', ready_at = null, updated_at = now() where id = s.id;
+  else raise exception 'unknown action'; end if;
+  return _sale_json(s.id) || jsonb_build_object('person', (select sp.name from store_people sp where sp.id = s.person_id));
+end $$;
+
+-- Completing an app order at the Counter (sale_save complete on a held / ready order) posts the invoice as usual; this
+-- trigger then turns its short items into a backorder for the same store, and records the store person's last order.
+create or replace function _app_backorder() returns trigger language plpgsql security definer set search_path = public as $$
+declare bl jsonb; c customers; pr jsonb;
+begin
+  if new.source <> 'app' or new.status <> 'posted' or old.status not in ('held','ready') then return new; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('size_id', l->>'size_id', 'ordered', (l->>'ordered')::int - (l->>'shipped')::int, 'shipped', (l->>'ordered')::int - (l->>'shipped')::int)), '[]'::jsonb)
+    into bl from jsonb_array_elements(new.lines) l where (l->>'ordered')::int > (l->>'shipped')::int;
+  if jsonb_array_length(bl) > 0 then
+    select * into c from customers where id = new.customer_id;
+    pr := _sale_price(new.company_id, c.level, bl);
+    insert into sales(company_id, customer_id, status, kind, source, by_name, how, lines, total, units, person_id, parent_id, order_no)
+      values (new.company_id, new.customer_id, 'backorder', 'invoice', 'app', new.by_name, new.how, pr->'lines', (pr->>'total')::numeric, (pr->>'units')::int, new.person_id, new.id, new.order_no);
+    perform _log(new.company_id, 'backorder made', jsonb_build_object('customer', new.customer_id, 'order', new.order_no, 'total', pr->'total'));
+  end if;
+  return new;
+end $$;
+drop trigger if exists sales_app_backorder on sales;
+create trigger sales_app_backorder after update of status on sales for each row execute function _app_backorder();
+
+-- sale_save (the Counter) may now also open and complete an approved app order (held / ready). Same as before otherwise.
+create or replace function sale_save(p_company uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r text := _need(p_company, 'staff'); act text := p->>'action'; s sales; cust customers; pr jsonb; num int; sid uuid; who text := _my_name(p_company); k text;
+begin
+  if act not in ('suspend','review','complete','cancel') then raise exception 'unknown action'; end if;
+  sid := nullif(p->>'id','')::uuid;
+  if sid is not null then
+    select * into s from sales where id = sid and company_id = p_company for update;
+    if s.id is null then raise exception 'sale not found'; end if;
+    if s.status not in ('suspended','review','held','ready') then raise exception 'this sale is already %', case s.status when 'posted' then 'an invoice' when 'void' then 'void' when 'ordered' then 'waiting to be approved' else s.status end; end if;
+    if s.status = 'review' and r = 'staff' then raise exception 'an owner or manager finishes sales sent for review'; end if;
+    if s.status in ('held','ready') and act in ('review','cancel') then raise exception 'an app order is declined from the Orders page'; end if;
+  end if;
+  k := coalesce(s.kind, nullif(p->>'kind',''), 'invoice');
+  if k not in ('invoice','credit') then raise exception 'unknown kind'; end if;
+  if act = 'cancel' then
+    if s.id is null then raise exception 'nothing to cancel'; end if;
+    update sales set status = 'cancelled', updated_at = now() where id = s.id;
+    perform _log(p_company, case when k = 'credit' then 'credit cancelled' else 'sale cancelled' end, jsonb_build_object('sale', s.id, 'customer', s.customer_id, 'was', s.status, 'total', s.total));
+    return _sale_json(s.id);
+  end if;
+  select * into cust from customers where id = coalesce(case when s.status in ('held','ready') then s.customer_id end, nullif(p->>'customer_id','')::uuid, s.customer_id) and company_id = p_company;
+  if cust.id is null then raise exception 'pick a customer'; end if;
+  if jsonb_array_length(coalesce(p->'lines','[]'::jsonb)) = 0 then raise exception 'scan at least one item'; end if;
+  if k = 'credit' then
+    if act = 'suspend' then raise exception 'a credit is finished now or sent for review'; end if;
+    if act = 'complete' and r = 'staff' then raise exception 'send the credit for review: an owner or manager posts it'; end if;
+    pr := _credit_price(p_company, cust.id, cust.level, p->'lines');
+  else
+    pr := _sale_price(p_company, cust.level, p->'lines');
+    if act = 'complete' and (pr->>'units')::int = 0 then raise exception 'nothing is shipped on this sale'; end if;
+  end if;
+  if act = 'review' and length(trim(coalesce(p->>'why',''))) = 0 then raise exception 'say what the manager should check'; end if;
+  if s.id is null then
+    insert into sales(company_id, customer_id, status, by_name, kind) values (p_company, cust.id, 'suspended', who, k) returning * into s;
+  end if;
+  update sales set customer_id = cust.id, lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, updated_at = now(),
+    lic_reason = left(coalesce(nullif(trim(p->>'lic_reason'),''), lic_reason), 200) where id = s.id;
+  if act = 'suspend' then
+    if s.status not in ('held','ready') then update sales set status = 'suspended' where id = s.id; end if;
+    perform _log(p_company, 'sale suspended', jsonb_build_object('sale', s.id, 'customer', cust.id, 'total', pr->'total'));
+  elsif act = 'review' then
+    update sales set status = 'review', why = left(trim(p->>'why'), 300), sent_at = now() where id = s.id;
+    perform _log(p_company, case when k = 'credit' then 'credit sent for review' else 'sale sent for review' end,
+      jsonb_build_object('sale', s.id, 'customer', cust.id, 'why', trim(p->>'why'), 'total', pr->'total'));
+  else
+    update companies set next_invoice = next_invoice + 1 where id = p_company returning next_invoice - 1 into num;
+    update sales set status = 'posted', number = num, posted_at = now(), posted_by = who,
+      invoice_date = case when s.status = 'review' then coalesce(s.sent_at, now())::date else current_date end where id = s.id;
+    perform _log(p_company, case when k = 'credit' then 'credit memo posted' when s.source = 'app' then 'app order completed' else 'invoice posted' end,
+      jsonb_build_object('sale', s.id, 'number', num, 'customer', cust.id, 'total', pr->'total', 'order', s.order_no,
+      'license_reason', nullif(trim(coalesce(p->>'lic_reason','')),'')));
+  end if;
+  return _sale_json(s.id);
+end $$;
+
+-- Stock set aside now also counts approved and ready app orders.
+create or replace function stock_list(p_company uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare kb boolean;
+begin
+  perform _need(p_company, 'staff');
+  kb := coalesce((select (settings->>'keep_back')::boolean from companies where id = p_company), false);
+  return coalesce((select jsonb_agg(jsonb_build_object('item_id', i.id, 'on_hand', coalesce(m.q, 0), 'set_aside', coalesce(a.q, 0),
+      'kept_back', case when kb then i.keep_back else 0 end, 'can_sell', greatest(coalesce(m.q, 0) - coalesce(a.q, 0) - case when kb then i.keep_back else 0 end, 0), 'moved', m.last))
+    from items i
+    left join (select item_id, sum(qty) q, max(at) last from stock_moves where company_id = p_company group by item_id) m on m.item_id = i.id
+    left join (select z.item_id, sum((l->>'shipped')::numeric * z.n) q from sales s, jsonb_array_elements(s.lines) l
+               join item_sizes z on z.id = nullif(l->>'size_id','')::uuid
+               where s.company_id = p_company and s.kind = 'invoice' and s.status in ('suspended','review','held','ready') group by z.item_id) a on a.item_id = i.id
+    where i.company_id = p_company), '[]'::jsonb);
+end $$;
+
+-- ----- the store's side (signed in with a text code) -----
+-- The store person for this phone at this customer, or an error.
+create or replace function _store_me(p_company uuid, p_customer uuid) returns store_people
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people; ph text := _my_phone();
+begin
+  if auth.uid() is null or ph is null then raise exception 'sign in with your phone'; end if;
+  select * into sp from store_people where company_id = p_company and customer_id = p_customer and phone = ph and removed_at is null;
+  if sp.id is null then raise exception 'this number isn''t set up with this wholesaler'; end if;
+  if not coalesce((select (app->>'on')::boolean from customers where id = p_customer and active), false) then raise exception 'ordering in the app is turned off for this store'; end if;
+  return sp;
+end $$;
+
+-- Every store this phone can order for: wholesaler name, color, logo, the store, and the person's role.
+create or replace function app_accounts() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare ph text := _my_phone();
+begin
+  if auth.uid() is null or ph is null then raise exception 'sign in with your phone'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('company_id', co.id, 'company', co.name, 'color', coalesce(co.settings->'app'->>'color', ''),
+      'logo', coalesce(co.settings->'app'->>'logo', ''), 'phone', co.phone, 'customer_id', c.id, 'store', c.name, 'store_no', c.store_no, 'acct', c.acct_no,
+      'person_id', sp.id, 'name', sp.name, 'role', sp.role) order by co.name, c.name)
+    from store_people sp join customers c on c.id = sp.customer_id join companies co on co.id = sp.company_id
+    where sp.phone = ph and sp.removed_at is null and c.active and coalesce((c.app->>'on')::boolean, false)), '[]'::jsonb);
+end $$;
+
+-- What the app shows: items the store can buy with its own prices (level + quantity breaks) and stock as in / low / out
+-- (or exact counts when Settings → Stock says so), the store's licenses (the app warns, never blocks) and, for owners /
+-- "orders and account" people, what they owe.
+create or replace function app_catalog(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); c customers; co companies; st jsonb; exact boolean; low int;
+begin
+  select * into c from customers where id = p_customer;
+  select * into co from companies where id = p_company;
+  exact := coalesce((co.settings->'stock'->>'exact')::boolean, false);
+  low := coalesce((co.settings->'stock'->>'low')::int, 5);
+  select coalesce(jsonb_object_agg(x->>'item_id', x->'can_sell'), '{}'::jsonb) into st from jsonb_array_elements(_stock_raw(p_company)) x;
+  return jsonb_build_object(
+    'store', jsonb_build_object('name', c.name, 'store_no', c.store_no, 'state', c.state, 'terms', c.terms, 'app', c.app, 'licenses',
+      coalesce((select jsonb_agg(jsonb_build_object('kind', l.kind, 'number', l.number, 'expires', l.expires)) from customer_licenses l where l.customer_id = c.id), '[]'::jsonb),
+      'tobacco', c.tobacco),
+    'me', _person_json(sp),
+    'owes', case when sp.role <> 'orders' then _owes_now(c.id) end,
+    'company', jsonb_build_object('name', co.name, 'phone', co.phone, 'home', (select state from company_states where company_id = co.id and is_home), 'lic_need', co.settings->'lic_need', 'remind_days', co.settings->'remind_days', 'exact', exact),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'category', i.category, 'photo', i.photo, 'unit', i.unit,
+        'stock', case when exact then floor(coalesce((st->>(i.id::text))::numeric, 0) / greatest(ms.n, 1)) end,
+        'tag', case when coalesce((st->>(i.id::text))::numeric, 0) <= 0 then 'out' when coalesce((st->>(i.id::text))::numeric, 0) <= low * greatest(ms.n, 1) then 'low' else 'in' end,
+        'sizes', (select jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n, 'upc', z.upc, 'upcs', coalesce((select jsonb_agg(u.upc) from size_upcs u where u.size_id = z.id), '[]'::jsonb),
+            'price', _num(z.prices -> (c.level::text)), 'breaks', z.breaks) order by z.pos, z.n)
+          from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null),
+        'single', coalesce((select y.upc from item_sizes y where y.item_id = i.id and y.n = 1 and y.upc <> '' limit 1), ''),
+        'break_group', i.break_group) order by i.category, lower(i.name))
+      from items i
+      join lateral (select z.n from item_sizes z where z.item_id = i.id and z.sells order by z.pos, z.n limit 1) ms on true
+      where i.company_id = p_company and i.active
+        and exists (select 1 from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null)), '[]'::jsonb));
+end $$;
+
+-- stock_list without the role check, for the app (never sent to the app as it is).
+create or replace function _stock_raw(p_company uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with kb as (select coalesce((settings->>'keep_back')::boolean, false) on_ from companies where id = p_company)
+  select coalesce(jsonb_agg(jsonb_build_object('item_id', i.id, 'can_sell', greatest(coalesce(m.q, 0) - coalesce(a.q, 0) - case when kb.on_ then i.keep_back else 0 end, 0))), '[]'::jsonb)
+  from items i cross join kb
+  left join (select item_id, sum(qty) q from stock_moves where company_id = p_company group by item_id) m on m.item_id = i.id
+  left join (select z.item_id, sum((l->>'shipped')::numeric * z.n) q from sales s, jsonb_array_elements(s.lines) l
+             join item_sizes z on z.id = nullif(l->>'size_id','')::uuid
+             where s.company_id = p_company and s.kind = 'invoice' and s.status in ('suspended','review','held','ready') group by z.item_id) a on a.item_id = i.id
+  where i.company_id = p_company $$;
+
+-- Send an order from the app. p = {lines:[{size_id, qty}], how: pickup|delivery, note}. Never blocked: flags only.
+-- When the store's "Approve every order" is off and there's nothing to flag, it's approved by itself.
+create or replace function app_order_send(p_company uuid, p_customer uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); c customers; pr jsonb; nl jsonb; fl jsonb; s sales; num int; auto boolean;
+begin
+  select * into c from customers where id = p_customer;
+  select coalesce(jsonb_agg(jsonb_build_object('size_id', x->>'size_id', 'ordered', (x->>'qty')::int, 'shipped', (x->>'qty')::int)), '[]'::jsonb)
+    into nl from jsonb_array_elements(coalesce(p->'lines','[]'::jsonb)) x where coalesce((x->>'qty')::int, 0) > 0;
+  if jsonb_array_length(nl) = 0 then raise exception 'add at least one item'; end if;
+  if jsonb_array_length(nl) > 300 then raise exception 'that''s too many items for one order'; end if;
+  if coalesce(p->>'how','pickup') not in ('pickup','delivery') then raise exception 'pick pickup or delivery'; end if;
+  pr := _sale_price(p_company, c.level, nl);
+  fl := _order_flags(c, (pr->>'total')::numeric);
+  auto := coalesce((c.app->>'approve')::boolean, true) = false and jsonb_array_length(fl) = 0;
+  update companies set next_order = next_order + 1 where id = p_company returning next_order - 1 into num;
+  insert into sales(company_id, customer_id, status, kind, source, by_name, how, note, lines, total, units, flags, person_id, order_no, approved_at, approved_by)
+    values (p_company, p_customer, case when auto then 'held' else 'ordered' end, 'invoice', 'app', sp.name, coalesce(p->>'how','pickup'), left(trim(coalesce(p->>'note','')), 300),
+      pr->'lines', (pr->>'total')::numeric, (pr->>'units')::int, fl, sp.id, num, case when auto then now() end, case when auto then 'Approved by itself' else '' end)
+    returning * into s;
+  update store_people set last_order_at = now() where id = sp.id;
+  perform _log(p_company, 'app order sent', jsonb_build_object('sale', s.id, 'order', num, 'customer', p_customer, 'by', sp.name, 'total', pr->'total', 'flags', fl));
+  return _app_order_json(s);
+end $$;
+
+create or replace function _app_order_json(s sales) returns jsonb language sql stable as $$
+  select jsonb_build_object('id', s.id, 'order_no', s.order_no, 'status', s.status, 'how', s.how, 'note', s.note, 'lines', s.lines, 'total', s.total,
+    'units', s.units, 'flags', s.flags, 'by', s.by_name, 'created_at', s.created_at, 'approved_at', s.approved_at, 'ready_at', s.ready_at,
+    'posted_at', s.posted_at, 'number', s.number, 'decline_why', s.decline_why, 'parent_id', s.parent_id) $$;
+
+-- The store's orders (open ones first, then the last 60 days). "Orders only" people see only the orders they sent.
+create or replace function app_orders(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer);
+begin
+  return coalesce((select jsonb_agg(_app_order_json(s) order by case when s.status in ('ordered','held','ready','backorder') then 0 else 1 end, s.created_at desc)
+    from sales s where s.company_id = p_company and s.customer_id = p_customer and s.source = 'app'
+      and (sp.role <> 'orders' or s.person_id = sp.id)
+      and (s.status in ('ordered','held','ready','backorder') or s.updated_at > now() - interval '60 days')), '[]'::jsonb);
+end $$;
+
+-- The store's owner adds, changes or removes people at the store (never another owner; never themselves).
+create or replace function app_people(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer);
+begin
+  if sp.role <> 'owner' then raise exception 'only the store owner can see this'; end if;
+  return store_people_list_raw(p_company, p_customer);
+end $$;
+create or replace function store_people_list_raw(p_company uuid, p_customer uuid) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(_person_json(sp) order by case sp.role when 'owner' then 0 else 1 end, sp.added_at), '[]'::jsonb)
+  from store_people sp where sp.company_id = p_company and sp.customer_id = p_customer and sp.removed_at is null $$;
+
+create or replace function app_person_put(p_company uuid, p_customer uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me store_people := _store_me(p_company, p_customer); sp store_people; ph text := _phone10(p->>'phone'); rl text := coalesce(nullif(p->>'role',''), 'orders'); sid uuid := nullif(p->>'id','')::uuid;
+begin
+  if me.role <> 'owner' then raise exception 'only the store owner can add people'; end if;
+  if rl not in ('account','orders') then raise exception 'pick Orders only or Orders and account'; end if;
+  if ph !~ '^[0-9]{10}$' then raise exception 'type a 10-digit phone number'; end if;
+  if length(trim(coalesce(p->>'name',''))) = 0 then raise exception 'type their name'; end if;
+  if sid = me.id then raise exception 'you can''t change yourself here'; end if;
+  if exists (select 1 from store_people where customer_id = p_customer and phone = ph and removed_at is null and id is distinct from sid) then raise exception 'that phone is already on this store'; end if;
+  if sid is null then
+    if (select count(*) from store_people where customer_id = p_customer and removed_at is null) >= 20 then raise exception 'a store can have up to 20 people'; end if;
+    insert into store_people(company_id, customer_id, phone, name, role, added_by) values (p_company, p_customer, ph, left(trim(p->>'name'), 60), rl, me.name || ' (store)') returning * into sp;
+  else
+    update store_people set phone = ph, name = left(trim(p->>'name'), 60), role = rl where id = sid and customer_id = p_customer and removed_at is null and role <> 'owner' returning * into sp;
+    if sp.id is null then raise exception 'person not found'; end if;
+  end if;
+  perform _log(p_company, case when sid is null then 'app person added' else 'app person changed' end, jsonb_build_object('customer', p_customer, 'name', sp.name, 'phone', ph, 'role', rl, 'by_store', me.name));
+  return store_people_list_raw(p_company, p_customer);
+end $$;
+
+create or replace function app_person_remove(p_company uuid, p_customer uuid, p_id uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me store_people := _store_me(p_company, p_customer); sp store_people;
+begin
+  if me.role <> 'owner' then raise exception 'only the store owner can remove people'; end if;
+  update store_people set removed_at = now() where id = p_id and customer_id = p_customer and removed_at is null and role <> 'owner' returning * into sp;
+  if sp.id is null then raise exception 'person not found'; end if;
+  perform _log(p_company, 'app person removed', jsonb_build_object('customer', p_customer, 'name', sp.name, 'phone', sp.phone, 'by_store', me.name));
+  return store_people_list_raw(p_company, p_customer);
+end $$;
+
+revoke execute on function store_people_list(uuid,uuid), store_person_put(uuid,uuid,jsonb), store_person_remove(uuid,uuid), customer_app_set(uuid,uuid,jsonb),
+  orders_list(uuid,text), orders_counts(uuid), order_set(uuid,uuid,text,jsonb), app_accounts(), app_catalog(uuid,uuid), app_order_send(uuid,uuid,jsonb),
+  app_orders(uuid,uuid), app_people(uuid,uuid), app_person_put(uuid,uuid,jsonb), app_person_remove(uuid,uuid,uuid) from public, anon;
+grant execute on function store_people_list(uuid,uuid), store_person_put(uuid,uuid,jsonb), store_person_remove(uuid,uuid), customer_app_set(uuid,uuid,jsonb),
+  orders_list(uuid,text), orders_counts(uuid), order_set(uuid,uuid,text,jsonb), app_accounts(), app_catalog(uuid,uuid), app_order_send(uuid,uuid,jsonb),
+  app_orders(uuid,uuid), app_people(uuid,uuid), app_person_put(uuid,uuid,jsonb), app_person_remove(uuid,uuid,uuid) to authenticated;
+revoke execute on function _store_me(uuid,uuid), _stock_raw(uuid), _owes_now(uuid), _order_flags(customers,numeric), store_people_list_raw(uuid,uuid),
+  _app_backorder(), _my_phone() from public, anon, authenticated;

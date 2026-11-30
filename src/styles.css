@@ -649,3 +649,19 @@ h2.mt{margin-top:18px}
 @media (max-width:1100px){.cnways,.cnsum{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cnbar{left:76px}
 @media (max-width:699px){.cnbar{left:0;bottom:64px}.cnph{padding-bottom:150px}.cnways,.cnsum{grid-template-columns:1fr}}
+
+/* Phase 5: Orders page + customer Ordering app tab */
+.odseg{margin-bottom:14px}
+tr.odflag td{background:#FFFBF0}
+.odok{color:var(--teal);font-weight:600}
+.odpan .licbar{margin:8px 0 10px}
+.odpan table{margin-top:6px}
+.odship{width:64px;text-align:right;padding:5px 7px}
+.odnote{background:var(--page);border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin:10px 0 0;font-size:14px}
+.odacts{margin-top:14px;flex-wrap:wrap}
+.oagrid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}
+.oagrid .rowr{margin-top:12px}
+.oaside .lrk{margin:0 0 8px}
+.oaform{margin:0 0 14px;max-width:720px}.oaform h3{margin:0 0 8px}
+.oarm{margin-right:auto}
+@media (max-width:900px){.oagrid{grid-template-columns:1fr}}

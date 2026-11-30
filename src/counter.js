@@ -74,6 +74,7 @@ export function makeCounter(X) {
       '<button class="ctnew" id="ct-new" data-guide="counter-home-new-sale"><span class="ctplus">+</span><span><b>New sale</b><span>Find the customer, then scan items</span></span></button>' +
       '<div class="cttiles">' +
       tile('ct-resume', '❚❚', 'Resume a suspended sale', n ? 'Finish them by closing' : 'None right now', '<span class="ctcount' + (n ? '' : ' zero') + '">' + (C().susp ? n : '…') + '</span>', 'counter-home-resume') +
+      tile('ct-orders', '▣', 'App orders to pick up', (A.odn && A.odn.ready) ? 'Ready and waiting for the store' : 'Approved orders from the app', '<span class="ctcount' + (A.odn && (A.odn.ready + A.odn.held) ? '' : ' zero') + '">' + (A.odn ? A.odn.ready + A.odn.held : '…') + '</span>', 'counter-home-app-orders') +
       tile('ct-credit', '↩', 'Return or credit', 'Items coming back, or money off', '<span class="ctarrow">›</span>', 'counter-home-credit') +
       tile('ct-invoices', '▤', 'Find an invoice', 'By invoice #, customer or date', '<span class="ctarrow">›</span>', 'counter-home-invoices') +
       '</div>';
@@ -414,6 +415,7 @@ export function makeCounter(X) {
     g('#ct-new', () => { S.mode = 'sale'; S.step = 'find'; S.q = ''; S.hi = 0; S.sale = null; X.render(); setTimeout(() => { const b = q('#ct-cq'); if (b) b.focus(); }, 0); });
     g('#ct-resume', () => { S.step = 'resume'; loadSusp(true); X.render(); });
     g('#ct-invoices', () => { A.view = 'invoices'; X.render(); });
+    g('#ct-orders', () => { A.view = 'orders'; A.od = Object.assign(A.od || {}, { tab: A.odn && A.odn.ready ? 'ready' : 'held', key: '', sel: null }); X.render(); });
     g('#ct-back', () => { S.step = S.sale && S.sale.lines.length ? 'sale' : 'home'; X.render(); });
     if (S.step === 'done' && S.done) {
       iv.bindDone(S, () => { reset(); A.ct.step = 'find'; X.render(); setTimeout(() => { const b = q('#ct-cq'); if (b) b.focus(); }, 0); }, () => reset());
@@ -678,6 +680,6 @@ export function makeCounter(X) {
     const bx = q('#bc-cancel'); if (bx) bx.onclick = () => { A.bcp = null; X.render(); };
   }
 
-  return { html, bind, reviewHtml, bindReview, invoicesHtml, bindInvoices, bcHtml, bindBc, dirty, loadReviewCount,
+  return { openSale, html, bind, reviewHtml, bindReview, invoicesHtml, bindInvoices, bcHtml, bindBc, dirty, loadReviewCount,
     invSettingsHtml: () => iv.settingsHtml(), bindInvSettings: () => iv.bindSettings() };
 }

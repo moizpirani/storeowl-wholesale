@@ -11,11 +11,13 @@ import { makeImport } from './importui.js';
 import { makeCounter } from './counter.js';
 import { makePayments } from './payments.js';
 import { makeStock } from './stock.js';
+import { makeOrders } from './orders.js';
 import { custIssues, itemIssues, settingsOf, todayIso, licName, licProblems } from './rules.js';
 
 const IC = {
   home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
   counter: 'M3 9h18v11H3zM3 9l2-5h14l2 5M8 13h3M8 16h6',
+  orders: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2M10 8l1.5 1.5L14 7M10 13h4',
   invoices: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3',
   review: 'M6 3h12v18H6zM9 12l2 2 4-4M9 7h6',
   customers: 'M3 21V10l9-6 9 6v11M9 21v-6h6v6',
@@ -32,6 +34,7 @@ function ic(k) { return '<svg class="ic" viewBox="0 0 24 24" width="22" height="
 export const MENU = [
   { k: 'home', n: 'Home' },
   { k: 'counter', n: 'Counter' },
+  { k: 'orders', n: 'Orders' },
   { k: 'review', n: 'Review', mgr: true },
   { k: 'invoices', n: 'Invoices' },
   { k: 'customers', n: 'Customers' },
@@ -72,11 +75,14 @@ export function startApp(root, db) {
   const cat = makeCatalog({ A, db, root, esc, opt, stateOptions, co, isMgr, isOwner, when,
     render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), startImport: (k) => imp.start(k, k),
     openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); }, openPay: (o) => pay.open(o),
-    openPayment: (id, d) => { A.view = 'payments'; pay.show(id, d); } });
+    openPayment: (id, d) => { A.view = 'payments'; pay.show(id, d); }, appTab: () => ord });
   const loadAll = () => Promise.all([db.items(A.cid), db.customers(A.cid)]).then(([i, c]) => { A.items = i; A.custs = c; }).catch(() => { A.items = A.items || []; A.custs = A.custs || []; });
   const ctr = makeCounter({ A, db, root, esc, opt, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c), openPay: (o) => pay.open(o) });
   const pay = makePayments({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), reloadCust: (id) => cat.reloadCust(id),
     openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c) });
+  const ord = makeOrders({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f),
+    openSale: (s) => ctr.openSale(s), openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); },
+    openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, reloadCust: (id) => cat.reloadCust(id) });
   const stk = makeStock({ A, db, root, esc, opt, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), replaceCo: (c) => replaceCo(c) });
   const imp = makeImport({ A, db, root, esc, opt, co, isMgr, when, loadAll, render: () => render(), say: (m, b) => say(m, b), reload: () => cat.load(true) });
 
@@ -250,7 +256,8 @@ export function startApp(root, db) {
     const c = co();
     const rail = '<nav class="rail" aria-label="Menu"><div class="railbrand" title="StoreOwl Wholesale">' + owlSvg({}) + '</div>' +
       MENU.filter((m) => !m.mgr || isMgr()).map((m) => '<button class="railbtn' + (onMenu() === m.k ? ' on' : '') + (m.phase ? ' later' : '') + '" data-go="' + m.k + '" data-guide="menu-' + m.k + '">' + ic(m.k) + '<span>' + m.n + '</span>' +
-        (m.k === 'review' ? '<i class="badge' + (A.rvn ? '' : ' hide') + '">' + (A.rvn || '') + '</i>' : '') + '</button>').join('') + '</nav>';
+        (m.k === 'review' ? '<i class="badge' + (A.rvn ? '' : ' hide') + '">' + (A.rvn || '') + '</i>' : '') +
+        (m.k === 'orders' ? '<i class="badge' + (A.odn && A.odn.new ? '' : ' hide') + '">' + ((A.odn && A.odn.new) || '') + '</i>' : '') + '</button>').join('') + '</nav>';
     const sw = A.companies.length > 1
       ? '<select id="co-pick" class="copick" data-guide="common-company-switch">' + A.companies.map((x) => opt(x.id, x.name, x.id === A.cid)).join('') + '</select>'
       : '<span class="coname">' + esc(c.name) + '</span>';
@@ -270,6 +277,7 @@ export function startApp(root, db) {
     else if (A.view === 'barcodes') page = ctr.bcHtml();
     else if (A.view === 'payments') page = pay.html();
     else if (A.view === 'stock') page = stk.html();
+    else if (A.view === 'orders') page = ord.html();
     else page = '<h1>' + m.n + '</h1><div class="card soon"><b>Not built yet</b><span>Comes in Phase ' + m.phase + ' of the build plan.</span></div>';
     const toast = A.msg ? '<div class="toast' + (A.bad ? ' bad' : '') + '" role="status">' + esc(A.msg) + '<button id="toast-x" aria-label="Close" data-guide="common-message-close">×</button></div>' : '';
     return rail + '<div class="shell">' + top + '<main class="page">' + page + '</main></div>' + pay.modalHtml() + toast;
@@ -281,6 +289,7 @@ export function startApp(root, db) {
       if (b.dataset.go === 'counter' && A.ct && A.ct.step !== 'sale') { A.ct.step = 'home'; A.ct.done = null; }
       if (b.dataset.go === 'review') A.rv = null;
       if (b.dataset.go === 'invoices') A.ivs = null;
+      if (b.dataset.go === 'orders' && A.od) { A.od.key = ''; A.od.sel = null; }
       if (A.view === 'stock' && A.sk && A.sk.ed && (A.sk.ed.lines.length || A.sk.ed.number) && !window.confirm('This supplier invoice isn’t saved. Leave it? (Save for later keeps it.)')) return;
       if (b.dataset.go === 'stock' && A.sk) { A.sk.ed = null; A.sk.done = null; A.sk.cw = null; A.sk.list = null; A.sk.stock = null; A.sk.cn = null; A.sk.ck = null; A.sk.counts = null; }
       if (b.dataset.go === 'payments' && A.pm) { A.pm.data = null; A.pm.key = ''; A.pm.sel = null; }
@@ -306,8 +315,10 @@ export function startApp(root, db) {
     if (A.view === 'barcodes') ctr.bindBc();
     if (A.view === 'payments') pay.bind();
     if (A.view === 'stock') stk.bind();
+    if (A.view === 'orders') ord.bind();
     pay.bindModal();
     ctr.loadReviewCount();
+    ord.loadCount();
   }
 
   // ----- Home -----
