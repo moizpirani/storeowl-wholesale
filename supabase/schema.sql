@@ -3008,3 +3008,197 @@ revoke execute on function suppliers_list(uuid), supplier_put(uuid,jsonb), recei
 grant execute on function suppliers_list(uuid), supplier_put(uuid,jsonb), receiving_save(uuid,jsonb), receiving_costs(uuid,uuid,text),
   receiving_undo(uuid,uuid), receivings_list(uuid), stock_list(uuid) to authenticated;
 revoke execute on function _recv_lines(uuid,jsonb), _recv_costs(uuid,jsonb), _apply_costs(uuid,jsonb,text), _upc_owner(uuid,text,uuid) from public, anon, authenticated;
+
+-- =====================================================================
+-- Phase 4, part 3 (2026-11-29): Counts. Moiz approved the pictures, then "yes".
+-- Anyone counts (blind: the person counting never sees what StoreOwl expects); only managers and owners check and save a
+-- count — saving is what changes stock. What StoreOwl expected for an item ("was") is taken the moment that item is first
+-- counted, so sales at the Counter during a count don't throw it off. Items not counted stay as they are (even on the
+-- starting count). A starting count isn't a loss or a gain: it just sets where stock starts — and the same goes for any item's
+-- first count ever, whatever kind of count it's on.
+-- kind: start = everything · cat = a category (or items picked: item_ids) · these = items that went below zero · one = one item.
+-- =====================================================================
+create table if not exists counts (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  number int not null default 0,
+  kind text not null check (kind in ('start','cat','these','one')),
+  what text not null default '',
+  category text not null default '',
+  item_ids jsonb not null default '[]'::jsonb,
+  status text not null default 'counting' check (status in ('counting','check','done','cancelled')),
+  recount jsonb not null default '[]'::jsonb,
+  by_user uuid, by_name text not null default '',
+  started_at timestamptz not null default now(),
+  sent_at timestamptz, sent_by text not null default '',
+  done_at timestamptz, done_by text not null default '',
+  changed int not null default 0,
+  worth numeric(12,2)
+);
+create index if not exists counts_company on counts(company_id, status, started_at desc);
+alter table counts enable row level security;
+
+create table if not exists count_lines (
+  count_id uuid not null references counts(id) on delete cascade,
+  item_id uuid not null references items(id) on delete cascade,
+  company_id uuid not null references companies(id) on delete cascade,
+  qty numeric(14,3) not null check (qty >= 0),      -- in the item's smallest unit, every spot added up
+  was numeric(14,3) not null,                       -- on the shelf in StoreOwl the moment it was first counted
+  at timestamptz not null default now(),
+  by_name text not null default '',
+  first boolean not null default false,             -- never counted before: this count is where its stock starts
+  primary key (count_id, item_id)
+);
+alter table count_lines add column if not exists first boolean not null default false;
+alter table count_lines enable row level security;
+
+create or replace function _on_hand(p_company uuid, p_item uuid) returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce(sum(qty), 0) from stock_moves where company_id = p_company and item_id = p_item $$;
+
+-- What one smallest unit costs (from the smallest size you sell that has a cost).
+create or replace function _unit_cost(p_item uuid) returns numeric
+language sql stable security definer set search_path = public as $$
+  select cost / n from item_sizes where item_id = p_item and sells and cost is not null and n > 0 order by n, pos limit 1 $$;
+
+create or replace function _my_name(p_company uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce((select nullif(name,'') from company_members where company_id = p_company and user_id = auth.uid()), _my_email(), '') $$;
+
+-- One count. Lines show "was" only to managers and owners, and only once the count is sent to be checked.
+create or replace function _count_json(c counts, p_mgr boolean, p_lines boolean) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', c.id, 'number', c.number, 'kind', c.kind, 'what', c.what, 'category', c.category, 'item_ids', c.item_ids,
+    'status', c.status, 'recount', c.recount, 'by_name', c.by_name, 'started_at', c.started_at, 'sent_at', c.sent_at, 'sent_by', c.sent_by,
+    'done_at', c.done_at, 'done_by', c.done_by, 'changed', c.changed, 'worth', c.worth,
+    'counted', (select count(*) from count_lines where count_id = c.id),
+    'off', case when p_mgr and c.status in ('check','done') then (select count(*) from count_lines where count_id = c.id and qty <> was) end,
+    'lines', case when p_lines then (select coalesce(jsonb_agg(jsonb_build_object('item_id', l.item_id, 'qty', l.qty, 'at', l.at, 'by', l.by_name,
+        'was', case when p_mgr and c.status in ('check','done') then l.was end, 'first', l.first,
+        'unit_cost', case when p_mgr and c.status in ('check','done') then _unit_cost(l.item_id) end) order by l.at desc), '[]'::jsonb)
+      from count_lines l where l.count_id = c.id) end) $$;
+
+-- Start a count (anyone). p = {kind, category?, item_ids?, what?}
+create or replace function count_start(p_company uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff'); k text := coalesce(p->>'kind',''); c counts; ids jsonb := coalesce(p->'item_ids', '[]'::jsonb); w text := trim(coalesce(p->>'what',''));
+begin
+  if k not in ('start','cat','these','one') then raise exception 'pick what to count'; end if;
+  if jsonb_typeof(ids) <> 'array' then raise exception 'bad item list'; end if;
+  if exists (select 1 from jsonb_array_elements_text(ids) x where not exists (select 1 from items where id = x::uuid and company_id = p_company)) then
+    raise exception 'an item on this count isn''t in your list'; end if;
+  if k = 'cat' and coalesce(p->>'category','') = '' and jsonb_array_length(ids) = 0 then raise exception 'pick a category or the items to count'; end if;
+  if k = 'these' and jsonb_array_length(ids) = 0 then raise exception 'nothing needs counting right now'; end if;
+  if w = '' then w := case k when 'start' then 'Starting count' when 'these' then 'Count these' when 'one' then 'One item' else 'Items picked' end; end if;
+  insert into counts(company_id, number, kind, what, category, item_ids, by_user, by_name)
+    values (p_company, coalesce((select max(number) from counts where company_id = p_company), 0) + 1, k, left(w, 80),
+      case when k = 'cat' then coalesce(p->>'category','') else '' end, case when k in ('cat','these','one') then ids else '[]'::jsonb end, auth.uid(), _my_name(p_company))
+    returning * into c;
+  perform _log(p_company, 'count started', jsonb_build_object('count', c.id, 'number', c.number, 'what', c.what));
+  return _count_json(c, role <> 'staff', true);
+end $$;
+
+-- Type how many of an item were counted (in its smallest unit; the app adds up cases + cartons). Anyone, while counting.
+-- p_qty null takes the item off the count.
+create or replace function count_line(p_company uuid, p_count uuid, p_item uuid, p_qty numeric) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff'); c counts;
+begin
+  select * into c from counts where id = p_count and company_id = p_company for update;
+  if c.id is null then raise exception 'count not found'; end if;
+  if c.status <> 'counting' then raise exception 'this count was already sent to be checked'; end if;
+  if not exists (select 1 from items where id = p_item and company_id = p_company) then raise exception 'item not found'; end if;
+  if p_qty is null then
+    delete from count_lines where count_id = c.id and item_id = p_item;
+  else
+    if p_qty < 0 or p_qty <> trunc(p_qty) then raise exception 'type a whole number, 0 or more'; end if;
+    insert into count_lines(count_id, item_id, company_id, qty, was, by_name, first)
+      values (c.id, p_item, p_company, p_qty, _on_hand(p_company, p_item), _my_name(p_company),
+        not exists (select 1 from stock_moves where company_id = p_company and item_id = p_item and kind = 'count'))
+    on conflict (count_id, item_id) do update set qty = excluded.qty, at = now(), by_name = excluded.by_name;
+    update counts set recount = coalesce((select jsonb_agg(x) from jsonb_array_elements(recount) x where x #>> '{}' <> p_item::text), '[]'::jsonb) where id = c.id;
+  end if;
+  select * into c from counts where id = c.id;
+  return _count_json(c, false, true);
+end $$;
+
+-- Done counting: send it to a manager to check (anyone).
+create or replace function count_send(p_company uuid, p_count uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff'); c counts;
+begin
+  select * into c from counts where id = p_count and company_id = p_company for update;
+  if c.id is null then raise exception 'count not found'; end if;
+  if c.status <> 'counting' then raise exception 'this count was already sent to be checked'; end if;
+  if not exists (select 1 from count_lines where count_id = c.id) then raise exception 'count at least one item first'; end if;
+  update counts set status = 'check', sent_at = now(), sent_by = _my_name(p_company) where id = c.id returning * into c;
+  perform _log(p_company, 'count sent to be checked', jsonb_build_object('count', c.id, 'number', c.number, 'what', c.what));
+  return _count_json(c, role <> 'staff', true);
+end $$;
+
+create or replace function count_get(p_company uuid, p_count uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff'); c counts;
+begin
+  select * into c from counts where id = p_count and company_id = p_company;
+  if c.id is null then raise exception 'count not found'; end if;
+  return _count_json(c, role <> 'staff', true);
+end $$;
+
+create or replace function counts_list(p_company uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff');
+begin
+  return coalesce((select jsonb_agg(_count_json(c, role <> 'staff', false) order by c.started_at desc)
+    from counts c where c.company_id = p_company and (c.status in ('counting','check') or c.started_at > now() - interval '120 days') and c.status <> 'cancelled'), '[]'::jsonb);
+end $$;
+
+-- Managers and owners: save = put the counted numbers on (a 'count' stock move for each item that was off);
+-- back = send it back to be counted again, with the items to recount (their numbers are cleared).
+create or replace function count_finish(p_company uuid, p_count uuid, p_action text, p_recount jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c counts; n int; w numeric;
+begin
+  perform _need(p_company, 'manager');
+  select * into c from counts where id = p_count and company_id = p_company for update;
+  if c.id is null then raise exception 'count not found'; end if;
+  if c.status <> 'check' then raise exception 'this count isn''t waiting to be checked'; end if;
+  if p_action = 'back' then
+    delete from count_lines where count_id = c.id and item_id::text in (select jsonb_array_elements_text(coalesce(p_recount, '[]'::jsonb)));
+    update counts set status = 'counting', recount = coalesce(p_recount, '[]'::jsonb), sent_at = null, sent_by = '' where id = c.id returning * into c;
+    perform _log(p_company, 'count sent back to recount', jsonb_build_object('count', c.id, 'number', c.number, 'items', jsonb_array_length(c.recount)));
+    return _count_json(c, true, true);
+  end if;
+  if p_action <> 'save' then raise exception 'unknown action'; end if;
+  insert into stock_moves(company_id, item_id, qty, kind, ref)
+    select p_company, l.item_id, l.qty - l.was, 'count', c.id from count_lines l where l.count_id = c.id and l.qty <> l.was;
+  get diagnostics n = row_count;
+  -- What the changes are worth at cost. A starting count sets where stock starts, so it has none; an item that was below
+  -- zero (sold before it was received) or counted for the first time isn't counted either.
+  if c.kind = 'start' then w := null;
+  else w := round(coalesce((select sum((l.qty - l.was) * coalesce(_unit_cost(l.item_id), 0)) from count_lines l where l.count_id = c.id and l.qty <> l.was and l.was >= 0 and not l.first), 0), 2);
+  end if;
+  update counts set status = 'done', done_at = now(), done_by = _my_name(p_company), changed = n, worth = w, recount = '[]'::jsonb where id = c.id returning * into c;
+  perform _log(p_company, 'count saved', jsonb_build_object('count', c.id, 'number', c.number, 'what', c.what, 'changed', n, 'worth', w));
+  return _count_json(c, true, true);
+end $$;
+
+-- Throw a count away (nothing changes in stock). Managers, or the person who started it while still counting.
+create or replace function count_cancel(p_company uuid, p_count uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare role text := _need(p_company, 'staff'); c counts;
+begin
+  select * into c from counts where id = p_count and company_id = p_company for update;
+  if c.id is null then raise exception 'count not found'; end if;
+  if c.status not in ('counting','check') then raise exception 'this count is already %', c.status; end if;
+  if role = 'staff' and (c.status <> 'counting' or c.by_user is distinct from auth.uid()) then raise exception 'only a manager or owner can do this'; end if;
+  update counts set status = 'cancelled', done_at = now(), done_by = _my_name(p_company) where id = c.id returning * into c;
+  perform _log(p_company, 'count thrown away', jsonb_build_object('count', c.id, 'number', c.number, 'what', c.what));
+  return _count_json(c, role <> 'staff', false);
+end $$;
+
+revoke execute on function count_start(uuid,jsonb), count_line(uuid,uuid,uuid,numeric), count_send(uuid,uuid), count_get(uuid,uuid),
+  counts_list(uuid), count_finish(uuid,uuid,text,jsonb), count_cancel(uuid,uuid) from public, anon;
+grant execute on function count_start(uuid,jsonb), count_line(uuid,uuid,uuid,numeric), count_send(uuid,uuid), count_get(uuid,uuid),
+  counts_list(uuid), count_finish(uuid,uuid,text,jsonb), count_cancel(uuid,uuid) to authenticated;
+revoke execute on function _on_hand(uuid,uuid), _unit_cost(uuid), _my_name(uuid), _count_json(counts,boolean,boolean) from public, anon, authenticated;

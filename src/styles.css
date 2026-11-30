@@ -607,3 +607,45 @@ h2.mt{margin-top:18px}
 .rvdt{width:420px;margin:14px auto;text-align:left}.rvc{justify-content:center}
 .rvsup{margin:0 0 12px;padding:14px 16px}
 .rvcw td.n{white-space:nowrap}
+
+/* Phase 4, part 3: Counts */
+.cnways{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 18px}
+.cnway{font:inherit;background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;text-align:left;display:flex;flex-direction:column;gap:6px;cursor:pointer;color:var(--ink)}
+.cnway:hover{border-color:#9AA4B2}
+.cnway b{font-size:15px}.cnway span{font-size:13px;color:var(--muted)}.cnway em{font-style:normal;font-size:12px;font-weight:600;color:var(--orange)}
+.cnway.first{border-color:var(--amber);box-shadow:inset 0 3px 0 var(--amber)}
+.cnwin{max-width:640px}.cnchips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}.cnchips .chip{border-style:solid}
+.cnrow{cursor:pointer}.cnrow:hover td{background:#FAFBFC}
+.t td small.need{color:var(--orange)}
+.dn{color:var(--orange);font-weight:700}.up{color:var(--teal);font-weight:700}
+.cnsum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 14px}
+.cnmeta{margin:-8px 0 14px}
+.stk{position:sticky;bottom:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 16px;display:flex;gap:10px;align-items:center;margin-top:14px;box-shadow:0 6px 20px rgba(15,27,45,.08);flex-wrap:wrap}
+.stk>span{flex:1;font-size:14px;min-width:200px}
+.btn.on{border-color:var(--navy);background:var(--navy);color:#fff}
+/* the counting screen: phone first, fits a desktop too */
+.cnph{max-width:520px;margin:0 auto;padding-bottom:84px}
+.cntop{background:var(--navy);color:#fff;border-radius:10px;padding:12px 14px;display:flex;align-items:center;gap:10px;margin:0 0 12px}
+.cntop>div{flex:1;min-width:0}.cntop b{display:block;font-size:16px}.cntop small{color:#AFC0D6;font-size:12px}
+.cntop .btn{background:transparent;color:#fff;border-color:#4A5A72}
+.cnscan{margin:0 0 12px}.cnscan .inp{width:100%;height:48px;font-size:16px;box-sizing:border-box}
+.cnre{background:#FEF3E2;border:1px solid #F7D9AE;border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:13px}.cnre b{display:block;color:var(--orange)}
+.cncard{background:#fff;border:1px solid var(--amber);box-shadow:0 0 0 2px #FDE7A8;border-radius:12px;padding:14px;margin:0 0 12px}
+.cnhd{display:flex;align-items:flex-start;gap:10px}.cnhd b{flex:1;font-size:16px}
+.cncard .sub{font-size:12px;color:var(--muted);margin:2px 0 12px}
+.cnhad{font-size:13px;margin:0 0 10px;background:#F4F7FB;border-radius:8px;padding:8px 10px}
+.cnboxes{display:flex;gap:10px}
+.cnf{flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+.cnf input{font:inherit;font-size:22px;font-weight:700;height:54px;border:1px solid var(--line2);border-radius:10px;text-align:center;color:var(--ink);width:100%;box-sizing:border-box;font-variant-numeric:tabular-nums}
+.cntot{font-size:13px;margin:10px 0 0;color:var(--muted)}.cntot b{color:var(--ink);display:inline}
+.cnsec{font-size:12px;font-weight:700;margin:16px 2px 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.cnlist{background:#fff;border:1px solid var(--line);border-radius:12px;padding:0 14px}
+.cnli{font:inherit;display:flex;width:100%;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border:0;border-bottom:1px solid #EEF1F4;background:none;text-align:left;cursor:pointer;color:var(--ink);font-size:14px}
+.cnli:last-child{border-bottom:0}.cnli small{display:block;color:var(--muted);font-size:12px}.cnli>b{white-space:nowrap}
+.cnhint{text-align:center;margin:8px 0}
+.cnask{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 12px}.cnask b{display:block}.cnask span{font-size:13px;color:var(--muted)}.cnask .rowr{margin-top:12px}
+.cnbar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);padding:12px 14px;display:flex;gap:10px;justify-content:center;z-index:30}
+.cnbar .btn{flex:1;max-width:240px;min-height:48px;font-size:15px}
+@media (max-width:1100px){.cnways,.cnsum{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cnbar{left:76px}
+@media (max-width:699px){.cnbar{left:0;bottom:64px}.cnph{padding-bottom:150px}.cnways,.cnsum{grid-template-columns:1fr}}

@@ -9,6 +9,8 @@
 import { money, dollars, todayIso, shortDate, cleanUpc, upcShow, plural, scanSize, sellSizes, sells, mainSize, findSizeIn,
   recvLineTotal, recvTotal, recvCheck, recvCosts, movePrice, catName } from './rules.js';
 
+import { makeCounts } from './counts.js';
+
 const CATS = [['cigarettes', 'Cigarettes'], ['cigars', 'Cigars & cigarillos'], ['otp', 'Other tobacco'], ['snuff', 'Snuff & dip'], ['pouches', 'Pouches'],
   ['vapor', 'Vapor'], ['hemp', 'Hemp'], ['beer', 'Beer'], ['other', 'Other']];
 const UNIT_OF = { cigarettes: 'pack', cigars: 'cigarillo', otp: 'pouch', snuff: 'can', pouches: 'can', vapor: 'device', hemp: 'pack', beer: 'can', other: 'each' };
@@ -18,15 +20,17 @@ export function makeStock(X) {
   const q = (s) => root.querySelector(s);
   const $$ = (s) => Array.from(root.querySelectorAll(s));
   const $ = (v) => (v == null || v === '' || isNaN(v) ? '—' : dollars(+v));
-  const fresh = () => ({ tab: 'recv', list: null, sups: null, stock: null, ed: null, done: null, view: null, cw: null, sq: '', sf: 'all', busy: false });
+  const fresh = () => ({ counts: null, cn: null, ck: null, cs: null, tab: 'recv', list: null, sups: null, stock: null, ed: null, done: null, view: null, cw: null, sq: '', sf: 'all', busy: false });
   const K = () => A.sk || (A.sk = fresh());
   const items = () => A.items || [];
   const owner = () => X.isOwner(), mgr = () => X.isMgr();
+  const cn = makeCounts(X, K);
 
   // ---------- data ----------
   function load(force) {
     X.load();
     const S = K(), cid = A.cid;
+    if (mgr() && !S.counts) cn.load();
     if (S.list && S.sups && !force) return;
     Promise.all([db.receivings(cid), db.suppliers(cid)]).then(([l, s]) => { if (A.cid !== cid) return; S.list = l; S.sups = s; if (A.view === 'stock') X.render(); })
       .catch((e) => { S.list = S.list || []; S.sups = S.sups || []; X.say(e.message, true); X.render(); });
@@ -42,17 +46,19 @@ export function makeStock(X) {
   // ---------- page ----------
   function html() {
     const S = K(); load();
+    if (S.cn) return cn.countHtml();
+    if (S.ck) return cn.checkHtml();
     if (S.ed) return editorHtml();
     if (S.done) return doneHtml();
     const drafts = (S.list || []).filter((r) => r.status === 'draft');
-    const tabs = '<nav class="ctabs">' + [['recv', 'Receive', drafts.length + (owner() ? waitingCosts().length : 0)], ['stock', 'Stock'], ['counts', 'Counts'], ['sup', 'Suppliers']]
+    const tabs = '<nav class="ctabs">' + [['recv', 'Receive', drafts.length + (owner() ? waitingCosts().length : 0)], ['stock', 'Stock'], ['counts', 'Counts', mgr() ? cn.waiting() : 0], ['sup', 'Suppliers']]
       .map(([k, n, c]) => '<button class="' + (S.tab === k ? 'on' : '') + '" data-sktab="' + k + '" data-guide="stock-page-tab">' + n + (c ? '<em>' + c + '</em>' : '') + '</button>').join('') + '</nav>';
     const head = '<div class="hdr"><h1>Stock</h1><button class="btn amber" id="sk-type" data-guide="stock-page-receive">+ Receive an invoice</button></div>';
     let body;
     if (!S.list) body = '<div class="card"><p class="sm">Loading…</p></div>';
     else if (S.tab === 'recv') body = recvTabHtml(drafts);
     else if (S.tab === 'stock') body = stockTabHtml();
-    else if (S.tab === 'counts') body = '<div class="card soon"><b>Counts come next</b><span>Count a shelf from your phone; what was off goes into History.</span></div>';
+    else if (S.tab === 'counts') body = cn.tabHtml();
     else body = supTabHtml();
     return head + tabs + body + (S.cw ? costsWinHtml() : '');
   }
@@ -345,6 +351,8 @@ export function makeStock(X) {
   // =====================================================================
   function bind() {
     const S = K();
+    if (S.cn) return cn.bindCount();
+    if (S.ck) return cn.bindCheck();
     if (S.ed) return bindEd();
     if (S.done) {
       q('#dn-list').onclick = () => { S.done = null; X.render(); };
@@ -368,6 +376,7 @@ export function makeStock(X) {
       try { await db.receivingUndo(A.cid, S.view); S.undo = null; S.stock = null; X.say('Invoice taken back out of stock'); load(true); } catch (e) { X.say(e.message, true); X.render(); }
     };
     // Stock tab
+    if (S.tab === 'counts') cn.bindTab();
     $$('[data-sksf]').forEach((b) => { b.onclick = () => { S.sf = b.dataset.sksf; X.render(); }; });
     const sq = q('#sk-sq'); if (sq) { sq.oninput = () => { S.sq = sq.value; filterStock(); }; filterStock(); }
     // Suppliers tab

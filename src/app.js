@@ -282,7 +282,7 @@ export function startApp(root, db) {
       if (b.dataset.go === 'review') A.rv = null;
       if (b.dataset.go === 'invoices') A.ivs = null;
       if (A.view === 'stock' && A.sk && A.sk.ed && (A.sk.ed.lines.length || A.sk.ed.number) && !window.confirm('This supplier invoice isn’t saved. Leave it? (Save for later keeps it.)')) return;
-      if (b.dataset.go === 'stock' && A.sk) { A.sk.ed = null; A.sk.done = null; A.sk.cw = null; A.sk.list = null; A.sk.stock = null; }
+      if (b.dataset.go === 'stock' && A.sk) { A.sk.ed = null; A.sk.done = null; A.sk.cw = null; A.sk.list = null; A.sk.stock = null; A.sk.cn = null; A.sk.ck = null; A.sk.counts = null; }
       if (b.dataset.go === 'payments' && A.pm) { A.pm.data = null; A.pm.key = ''; A.pm.sel = null; }
       const C = A.cu;
       if (C && C.open && (C.open === 'new' || JSON.stringify(C.ed) !== C.orig || (C.led && JSON.stringify(C.led) !== C.lorig)) && !window.confirm('Your changes to this customer aren’t saved. Leave without saving?')) return;

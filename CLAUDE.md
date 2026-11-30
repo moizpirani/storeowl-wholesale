@@ -248,6 +248,22 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     back), void reverses, undo receive (managers, `receiving_undo`) −. Triggers `sales_stock` / `sales_stock_ins` on `sales`. Stock tab:
     On the shelf · Set aside (suspended + review sales) · Can sell, filters All / Out / Count these (below zero). Stock starts at 0, so
     items sold before receiving go below zero until Counts (next part) set the starting stock.
-  - Tests: `db-stock`, `ui-stock`. Still to come in Phase 4: Counts (starting stock), photo / PDF reading, forwarded emails, supplier
+  - Tests: `db-stock`, `ui-stock`. Still to come in Phase 4: ~~Counts~~ (built, below), photo / PDF reading, forwarded emails, supplier
     files (save each line's single UPC + units a case onto the item, sells = false — Moiz Nov 27), scan the boxes, Home "Needs you"
     for costs to check, kept back (safety buffer). Later test only: box barcode on an EDI line when there's no single barcode.
+- **Phase 4, part 4 = Counts (built 2026-11-29, Moiz approved the 3 pictures, then "yes"; NOT on test yet — branch `phase4-counts`; database
+  section "Phase 4, part 3" at the end of schema.sql, not yet run on the test database):** `src/counts.js` (Stock → Counts, hooked from
+  `src/stock.js`: `S.cn` = counting screen, `S.ck` = check screen, `S.cs` = category window). Start: **Starting count** (everything; "Do this
+  first" until one is saved) · **A shelf or category** (category + optional shelf note) · **Count these** (items below zero) · **One item**.
+  **Anyone counts, blind** (no "was" reaches staff or the counting screen); scan / search → one box per size you sell, biggest first
+  (`countSizes`, Cases + Cartons, the pack you don't sell gets none) → total in the smallest unit (`countTotal`, shown by `countShow`);
+  counting the same item again = "Counted already … This spot adds to it" (or "Type the whole count instead"); Pause; Done counting →
+  Send it. **Managers / owners check:** StoreOwl said · Counted · Off by · At cost, filters Off / All / Not counted, Recount per item →
+  Send N back to recount (those lines cleared, `recount` shown orange on the phone), Throw it away, amber **Save the count** = stock
+  move kind 'count' (qty − was) per item that was off. **"was" = on hand the moment the item is FIRST counted** (sales during the count
+  don't throw it off). Items not counted stay as they are (even on the starting count). **Worth at cost** (`countWorth` = database):
+  none on a starting count; leaves out items below zero and an item's **first count ever** (`count_lines.first`, Moiz's case: never
+  counted → it's starting stock, not a gain). Database: `counts` (counting | check | done | cancelled), `count_lines`, `count_start` /
+  `count_line` / `count_send` / `count_get` / `counts_list` (staff+), `count_finish(save | back)` (managers+), `count_cancel` (managers, or
+  the starter while counting); History lines "count …". No camera scanning yet (a phone types or uses a Bluetooth scanner; camera comes with
+  "scan the boxes"). Tests: `db-counts`, `ui-counts`.

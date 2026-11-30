@@ -444,3 +444,43 @@ export function movePrice(price, before, after, mode) {
   if (price == null || mode === 'none' || before == null || !(+before > 0)) return price;
   return Math.round((mode === 'same' ? +price + (after - before) : +price * after / before) * 100) / 100;
 }
+
+// ----- Phase 4, part 3: counts -----
+// The boxes a count asks for: each size you sell, biggest first (Cases, then Cartons).
+export function countSizes(it) { return sellSizes(it).filter((z) => +z.n > 0).slice().sort((a, b) => b.n - a.n); }
+// Boxes typed for each size → the total in the item's smallest unit. Empty boxes are 0; anything not a whole number 0+ = null.
+export function countTotal(it, boxes) {
+  let t = 0;
+  for (const z of countSizes(it)) {
+    const v = String((boxes || {})[z.id] == null ? '' : boxes[z.id]).trim();
+    if (v === '') continue;
+    if (!/^\d+$/.test(v)) return null;
+    t += +v * z.n;
+  }
+  return t;
+}
+// A quantity in the smallest unit, said in the size you sell: "113 cartons", "31 cartons + 4 packs", "−6 cartons", "0".
+export function countShow(it, qty) {
+  qty = Math.round(+qty || 0);
+  const z = mainSize(it), n = z && +z.n > 0 ? +z.n : 1, sign = qty < 0 ? '−' : '', a = Math.abs(qty);
+  if (!a) return '0';
+  const w = Math.floor(a / n), r = a - w * n, zn = String(z ? z.name : (it.unit || 'each')).toLowerCase(), un = it.unit || 'each';
+  if (n === 1) return sign + a + ' ' + plural(un, a);
+  return sign + (w ? w + ' ' + plural(zn, w) : '') + (w && r ? ' + ' : '') + (r ? r + ' ' + plural(un, r) : '');
+}
+// The items a count covers, from the active items: everything (start), a category or the items picked (cat), the items listed.
+export function countScope(c, items) {
+  const act = (items || []).filter((it) => it.active !== false && sellSizes(it).length);
+  if (!c) return [];
+  if (c.kind === 'start') return act;
+  if (c.kind === 'cat' && c.category) return act.filter((it) => it.category === c.category);
+  const ids = c.item_ids || [];
+  return act.filter((it) => ids.includes(it.id));
+}
+// What the changes in a count are worth at cost (same as the database): none for a starting count, and an item that was
+// below zero, or counted for the first time ever, doesn't count (its first count is where its stock starts).
+export function countWorth(c, lines) {
+  if (c && c.kind === 'start') return null;
+  return Math.round((lines || []).filter((l) => l.was != null && +l.was >= 0 && !l.first && +l.qty !== +l.was)
+    .reduce((a, l) => a + (+l.qty - +l.was) * (+l.unit_cost || 0), 0) * 100) / 100;
+}

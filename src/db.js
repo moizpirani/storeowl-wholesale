@@ -125,7 +125,15 @@ export function makeDb(sb) {
     receivingSave: (id, p) => rpc('receiving_save', { p_company: id, p }),
     receivingCosts: (id, r, mode) => rpc('receiving_costs', { p_company: id, p_id: r, p_mode: mode }),
     receivingUndo: (id, r) => rpc('receiving_undo', { p_company: id, p_id: r }),
-    stock: (id) => rpc('stock_list', { p_company: id })
+    stock: (id) => rpc('stock_list', { p_company: id }),
+    // Phase 4, part 3: counts.
+    counts: (id) => rpc('counts_list', { p_company: id }),
+    countGet: (id, c) => rpc('count_get', { p_company: id, p_count: c }),
+    countStart: (id, p) => rpc('count_start', { p_company: id, p }),
+    countLine: (id, c, item, qty) => rpc('count_line', { p_company: id, p_count: c, p_item: item, p_qty: qty }),
+    countSend: (id, c) => rpc('count_send', { p_company: id, p_count: c }),
+    countFinish: (id, c, action, recount) => rpc('count_finish', { p_company: id, p_count: c, p_action: action, p_recount: recount || [] }),
+    countCancel: (id, c) => rpc('count_cancel', { p_company: id, p_count: c })
   };
   async function post(body) {
     const { data } = await sb.auth.getSession();
@@ -155,7 +163,7 @@ export function plain(m) {
 export function makeFake(opts) {
   opts = opts || {};
   let me = opts.signedIn ? { email: opts.signedIn } : null;
-  const S = { companies: [], members: [], invites: [], log: [], items: [], customers: [], notes: [], imports: [], sales: [], upcs: [], payments: [], applies: [], deposits: [], suppliers: [], supItems: [], recvs: [] };
+  const S = { companies: [], members: [], invites: [], log: [], items: [], customers: [], notes: [], imports: [], sales: [], upcs: [], payments: [], applies: [], deposits: [], suppliers: [], supItems: [], recvs: [], counts: [], countLines: [], countMoves: [] };
   let n = 0;
   const id = () => 'c' + (++n);
   const uid = (email) => 'u-' + email;
@@ -176,6 +184,15 @@ export function makeFake(opts) {
   }
   const copy = (o) => JSON.parse(JSON.stringify(o));
   const nz = (v) => (v === '' || v == null ? null : Number(v));
+  function countOf(cid, cnt) { const c = S.counts.find((x) => x.id === cnt && x.company_id === cid); if (!c) throw new Error('Count not found'); return c; }
+  function unitCost(item) { const it = S.items.find((x) => x.id === item); if (!it) return null; const z = it.sizes.filter((y) => y.sells !== false && y.cost != null && y.n > 0).sort((a, b) => a.n - b.n)[0]; return z ? z.cost / z.n : null; }
+  function countOut(c, mgr, lines) {
+    const o = copy(c); delete o.company_id; delete o.by_user; const ls = S.countLines.filter((l) => l.count_id === c.id);
+    const see = mgr && ['check', 'done'].includes(c.status);
+    o.counted = ls.length; o.off = see ? ls.filter((l) => l.qty !== l.was).length : null;
+    o.lines = lines ? ls.slice().sort((a, b) => (b.at > a.at ? 1 : b.at < a.at ? -1 : 0)).map((l) => ({ item_id: l.item_id, qty: l.qty, at: l.at, by: l.by_name, was: see ? l.was : null, first: !!l.first, unit_cost: see ? unitCost(l.item_id) : null })) : null;
+    return o;
+  }
   function recvOut(r) { const o = copy(r); delete o.company_id; const sp = S.suppliers.find((x) => x.id === r.supplier_id); o.supplier = sp ? sp.name : ''; return o; }
   function applyCosts(ch, mode) {
     ch.forEach((c) => S.items.forEach((it) => it.sizes.forEach((z) => {
@@ -628,8 +645,78 @@ export function makeFake(opts) {
         if (s.status === 'posted' && (s.kind !== 'credit' || ['wrong', 'notordered'].includes(l.reason))) on[f.it.id] = (on[f.it.id] || 0) - l.shipped * f.n;
         if (s.kind !== 'credit' && ['suspended', 'review'].includes(s.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n;
       }));
+      S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; last[x.item_id] = x.at; });
       return S.items.filter((it) => it.company_id === cid).map((it) => ({ item_id: it.id, on_hand: on[it.id] || 0, set_aside: aside[it.id] || 0,
         can_sell: Math.max((on[it.id] || 0) - (aside[it.id] || 0), 0), moved: last[it.id] || null }));
+    },
+    // ----- Phase 4, part 3: counts (same rules as the database) -----
+    async counts(cid) {
+      const m = need(cid, 'staff');
+      return S.counts.filter((c) => c.company_id === cid && c.status !== 'cancelled').sort((a, b) => (b.started_at > a.started_at ? 1 : b.started_at < a.started_at ? -1 : b.number - a.number)).map((c) => countOut(c, m.role !== 'staff', false));
+    },
+    async countGet(cid, cnt) { const m = need(cid, 'staff'); return countOut(countOf(cid, cnt), m.role !== 'staff', true); },
+    async countStart(cid, p) {
+      const m = need(cid, 'staff'); const k = p.kind; const ids = p.item_ids || [];
+      if (!['start', 'cat', 'these', 'one'].includes(k)) throw new Error('Pick what to count');
+      if (ids.some((x) => !S.items.some((it) => it.id === x && it.company_id === cid))) throw new Error('An item on this count isn’t in your list');
+      if (k === 'cat' && !p.category && !ids.length) throw new Error('Pick a category or the items to count');
+      if (k === 'these' && !ids.length) throw new Error('Nothing needs counting right now');
+      const w = String(p.what || '').trim() || { start: 'Starting count', these: 'Count these', one: 'One item', cat: 'Items picked' }[k];
+      const c = { id: id(), company_id: cid, number: S.counts.filter((x) => x.company_id === cid).length + 1, kind: k, what: w.slice(0, 80), category: k === 'cat' ? p.category || '' : '',
+        item_ids: k === 'start' ? [] : ids.slice(), status: 'counting', recount: [], by_user: uid(me.email), by_name: m.name || me.email, started_at: new Date().toISOString(),
+        sent_at: null, sent_by: '', done_at: null, done_by: '', changed: 0, worth: null };
+      S.counts.push(c); log(cid, 'count started', { count: c.id, number: c.number, what: c.what });
+      return countOut(c, m.role !== 'staff', true);
+    },
+    async countLine(cid, cnt, item, qty) {
+      const m = need(cid, 'staff'); const c = countOf(cid, cnt);
+      if (c.status !== 'counting') throw new Error('This count was already sent to be checked');
+      if (!S.items.some((it) => it.id === item && it.company_id === cid)) throw new Error('Item not found');
+      const i = S.countLines.findIndex((l) => l.count_id === c.id && l.item_id === item);
+      if (qty == null) { if (i >= 0) S.countLines.splice(i, 1); }
+      else {
+        if (qty < 0 || qty !== Math.trunc(qty)) throw new Error('Type a whole number, 0 or more');
+        const at = new Date().toISOString();
+        if (i >= 0) Object.assign(S.countLines[i], { qty, at, by_name: m.name || me.email });
+        else S.countLines.push({ count_id: c.id, item_id: item, company_id: cid, qty, was: (await api.stock(cid)).find((x) => x.item_id === item).on_hand, at, by_name: m.name || me.email,
+          first: !S.countMoves.some((x) => x.company_id === cid && x.item_id === item) });
+        c.recount = c.recount.filter((x) => x !== item);
+      }
+      return countOut(c, false, true);
+    },
+    async countSend(cid, cnt) {
+      const m = need(cid, 'staff'); const c = countOf(cid, cnt);
+      if (c.status !== 'counting') throw new Error('This count was already sent to be checked');
+      if (!S.countLines.some((l) => l.count_id === c.id)) throw new Error('Count at least one item first');
+      Object.assign(c, { status: 'check', sent_at: new Date().toISOString(), sent_by: m.name || me.email });
+      log(cid, 'count sent to be checked', { count: c.id, number: c.number, what: c.what });
+      return countOut(c, m.role !== 'staff', true);
+    },
+    async countFinish(cid, cnt, action, recount) {
+      const m = need(cid, 'manager'); const c = countOf(cid, cnt);
+      if (c.status !== 'check') throw new Error('This count isn’t waiting to be checked');
+      if (action === 'back') {
+        S.countLines = S.countLines.filter((l) => !(l.count_id === c.id && (recount || []).includes(l.item_id)));
+        Object.assign(c, { status: 'counting', recount: (recount || []).slice(), sent_at: null, sent_by: '' });
+        log(cid, 'count sent back to recount', { count: c.id, number: c.number, items: c.recount.length });
+        return countOut(c, true, true);
+      }
+      if (action !== 'save') throw new Error('Unknown action');
+      const ls = S.countLines.filter((l) => l.count_id === c.id && l.qty !== l.was);
+      const at = new Date().toISOString();
+      ls.forEach((l) => S.countMoves.push({ company_id: cid, item_id: l.item_id, qty: l.qty - l.was, ref: c.id, at }));
+      const w = c.kind === 'start' ? null : Math.round(ls.filter((l) => l.was >= 0 && !l.first).reduce((a, l) => a + (l.qty - l.was) * (unitCost(l.item_id) || 0), 0) * 100) / 100;
+      Object.assign(c, { status: 'done', done_at: at, done_by: m.name || me.email, changed: ls.length, worth: w, recount: [] });
+      log(cid, 'count saved', { count: c.id, number: c.number, what: c.what, changed: ls.length, worth: w });
+      return countOut(c, true, true);
+    },
+    async countCancel(cid, cnt) {
+      const m = need(cid, 'staff'); const c = countOf(cid, cnt);
+      if (!['counting', 'check'].includes(c.status)) throw new Error('This count is already ' + c.status);
+      if (m.role === 'staff' && (c.status !== 'counting' || c.by_user !== uid(me.email))) throw new Error('Only a manager or owner can do this');
+      Object.assign(c, { status: 'cancelled', done_at: new Date().toISOString(), done_by: m.name || me.email });
+      log(cid, 'count thrown away', { count: c.id, number: c.number, what: c.what });
+      return countOut(c, m.role !== 'staff', false);
     },
     // ----- Counter -----
     async saleSave(cid, p) {
