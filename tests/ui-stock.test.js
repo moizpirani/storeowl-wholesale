@@ -132,10 +132,21 @@ test('Stock → Type it in: supplier, scan, case of 10, totals must match, owner
   $('[data-sktab="stock"]').click(); await tick(8);
   checkTags('stock tab');
   const row = $$('#sk-rows tr').find((tr) => /Marlboro/.test(tr.textContent));
-  assert.match(row.textContent, /Carton\s*100\s*0\s*None\s*100/);
+  assert.match(row.textContent, /Carton\s*100\s*0\s*100/);
+  assert.equal($('[data-skkb]'), null, 'Kept back is off until it’s turned on');
+
+  // Settings → Stock: turn Kept back on.
+  $('[data-go="settings"]').click(); await tick();
+  $('[data-stab="stock"]').click(); await tick();
+  checkTags('settings stock');
+  const kbsw = $('#ss-kb'); kbsw.checked = true; kbsw.dispatchEvent(new dom.window.Event('change')); await tick(8);
+  $('[data-go="stock"]').click(); await tick();
+  $('[data-sktab="stock"]').click(); await tick(8);
+  const row0 = $$('#sk-rows tr').find((tr) => /Marlboro/.test(tr.textContent));
+  assert.match(row0.textContent, /Carton\s*100\s*0\s*None\s*100/);
 
   // Kept back: 2 cartons held out of the app; Can sell drops to 98. Then a whole category.
-  row.querySelector('[data-skkb]').click(); await tick();
+  row0.querySelector('[data-skkb]').click(); await tick();
   checkTags('kept back window');
   assert.match($('.kbwin').textContent, /Counter can still sell them/);
   const kq = $('#kb-qty'); type(kq, '2'); assert.equal($('#kb-qty'), kq, 'typing never redraws');

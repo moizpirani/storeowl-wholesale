@@ -2272,6 +2272,9 @@ begin
   if p ? 'rcpt' then
     if coalesce(p->'rcpt'->>'after','print') not in ('ask','print','email','both','none') then raise exception 'pick what happens after a payment'; end if;
     s := s || jsonb_build_object('rcpt', jsonb_build_object('after', coalesce(p->'rcpt'->>'after','print'))); end if;
+  if p ? 'keep_back' then
+    if jsonb_typeof(p->'keep_back') <> 'boolean' then raise exception 'turn Kept back on or off'; end if;
+    s := s || jsonb_build_object('keep_back', p->'keep_back'); end if;
   update companies set settings = settings || s where id = p_company;
   perform _log(p_company, 'settings changed', jsonb_build_object('before', before, 'after', s));
   return _company_json(p_company);
@@ -3215,10 +3218,12 @@ exception when duplicate_object then null; end $$;
 
 create or replace function stock_list(p_company uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
+declare kb boolean;
 begin
   perform _need(p_company, 'staff');
+  kb := coalesce((select (settings->>'keep_back')::boolean from companies where id = p_company), false);
   return coalesce((select jsonb_agg(jsonb_build_object('item_id', i.id, 'on_hand', coalesce(m.q, 0), 'set_aside', coalesce(a.q, 0),
-      'kept_back', i.keep_back, 'can_sell', greatest(coalesce(m.q, 0) - coalesce(a.q, 0) - i.keep_back, 0), 'moved', m.last))
+      'kept_back', case when kb then i.keep_back else 0 end, 'can_sell', greatest(coalesce(m.q, 0) - coalesce(a.q, 0) - case when kb then i.keep_back else 0 end, 0), 'moved', m.last))
     from items i
     left join (select item_id, sum(qty) q, max(at) last from stock_moves where company_id = p_company group by item_id) m on m.item_id = i.id
     left join (select z.item_id, sum((l->>'shipped')::numeric * z.n) q from sales s, jsonb_array_elements(s.lines) l
@@ -3227,12 +3232,15 @@ begin
     where i.company_id = p_company), '[]'::jsonb);
 end $$;
 
+-- (stock_list above: kept back only counts while Settings → Stock has it turned on; amounts stay saved when it's off.)
 -- Managers and owners set how much to keep back. p = [{item_id, qty}] (qty in the item's smallest unit; 0 = keep nothing back).
 create or replace function keep_back_set(p_company uuid, p jsonb) returns int
 language plpgsql security definer set search_path = public as $$
 declare l jsonb; q numeric; n int := 0; old numeric; nm text;
 begin
   perform _need(p_company, 'manager');
+  if not coalesce((select (settings->>'keep_back')::boolean from companies where id = p_company), false) then
+    raise exception 'turn on Kept back in Settings → Stock first'; end if;
   if jsonb_typeof(p) <> 'array' or jsonb_array_length(p) = 0 then raise exception 'pick an item'; end if;
   if jsonb_array_length(p) > 5000 then raise exception 'too many items at once'; end if;
   for l in select * from jsonb_array_elements(p) loop

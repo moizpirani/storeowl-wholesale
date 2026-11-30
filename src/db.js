@@ -374,6 +374,7 @@ export function makeFake(opts) {
         if (String(q.note || '').length > 300) throw new Error('The note is too long (300 letters at most)');
         p = Object.assign({}, p, { stmt: Object.assign({}, (c.settings || {}).stmt, q) });
       }
+      if ('keep_back' in p && typeof p.keep_back !== 'boolean') throw new Error('Turn Kept back on or off');
       if ('rcpt' in p) { const a = (p.rcpt || {}).after; if (!['ask', 'print', 'email', 'both', 'none'].includes(a)) throw new Error('Pick what happens after a payment'); }
       c.settings = Object.assign({}, c.settings, p);
       log(cid, 'settings changed', { after: p });
@@ -647,12 +648,14 @@ export function makeFake(opts) {
         if (s.kind !== 'credit' && ['suspended', 'review'].includes(s.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n;
       }));
       S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; last[x.item_id] = x.at; });
-      return S.items.filter((it) => it.company_id === cid).map((it) => ({ item_id: it.id, on_hand: on[it.id] || 0, set_aside: aside[it.id] || 0,
-        kept_back: it.keep_back || 0, can_sell: Math.max((on[it.id] || 0) - (aside[it.id] || 0) - (it.keep_back || 0), 0), moved: last[it.id] || null }));
+      const kbOn = !!((S.companies.find((x) => x.id === cid) || {}).settings || {}).keep_back;
+      return S.items.filter((it) => it.company_id === cid).map((it) => { const kb = kbOn ? (it.keep_back || 0) : 0;
+        return { item_id: it.id, on_hand: on[it.id] || 0, set_aside: aside[it.id] || 0, kept_back: kb, can_sell: Math.max((on[it.id] || 0) - (aside[it.id] || 0) - kb, 0), moved: last[it.id] || null }; });
     },
     // Kept back (managers+): qty in the item's smallest unit.
     async keepBack(cid, lines) {
       need(cid, 'manager');
+      if (!((S.companies.find((x) => x.id === cid) || {}).settings || {}).keep_back) throw new Error('Turn on Kept back in Settings → Stock first');
       if (!Array.isArray(lines) || !lines.length) throw new Error('Pick an item');
       let n = 0;
       for (const l of lines) {

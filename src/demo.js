@@ -58,6 +58,7 @@ export async function seedDemo(db) {
     const tot = Math.round(lines.reduce((t, l) => t + l.qty * l.cost, 0) * 100) / 100;
     await db.receivingSave(c.id, { supplier_id: sup.id, number: '448355', inv_date: new Date().toISOString().slice(0, 10), inv_total: tot, lines, action: 'receive', how: 'typed' });
     const mb = all.find((x) => x.name === 'Marlboro Red Box'), sn = all.find((x) => x.name === 'Seneca Full Flavor Box');
+    await db.settingsSet(c.id, { keep_back: true });
     await db.keepBack(c.id, [{ item_id: mb.id, qty: 20 }, { item_id: sn.id, qty: 20 }]);
   }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.

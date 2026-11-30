@@ -24,6 +24,7 @@ export function makeStock(X) {
   const K = () => A.sk || (A.sk = fresh());
   const items = () => A.items || [];
   const owner = () => X.isOwner(), mgr = () => X.isMgr();
+  const kbOn = () => !!(((X.co() || {}).settings || {}).keep_back);
   const cn = makeCounts(X, K);
 
   // ---------- data ----------
@@ -132,14 +133,15 @@ export function makeStock(X) {
       '<div class="kb"><span>Out</span><b>' + out + '</b><small>nothing left to sell</small></div><div class="kb"><span>Count these</span><b>' + neg + '</b><small>went below zero</small></div></div>' +
       '<div class="acbar"><div class="seg">' + [['all', 'All'], ['out', 'Out'], ['neg', 'Count these']].map(([k, n]) => '<button class="' + (f === k ? 'on' : '') + '" data-sksf="' + k + '" data-guide="stock-stock-filter">' + n + '</button>').join('') + '</div>' +
       '<input class="inp acq" id="sk-sq" type="search" placeholder="Item, barcode or item #" value="' + esc(S.sq) + '" data-guide="stock-stock-search">' +
-      (mgr() ? '<span class="sp"></span><button class="btn" id="sk-kbcat" data-guide="stock-stock-keep-category">Keep back for a category…</button>' : '') + '</div>' +
-      '<div class="cc"><table class="t tsm actab"><thead><tr><th>Item</th><th>Shown in</th><th class="n">On the shelf</th><th class="n">Set aside</th><th class="n">Kept back</th><th class="n">Can sell</th></tr></thead><tbody id="sk-rows">' +
+      (mgr() && kbOn() ? '<span class="sp"></span><button class="btn" id="sk-kbcat" data-guide="stock-stock-keep-category">Keep back for a category…</button>' : '') + '</div>' +
+      '<div class="cc"><table class="t tsm actab"><thead><tr><th>Item</th><th>Shown in</th><th class="n">On the shelf</th><th class="n">Set aside</th>' + (kbOn() ? '<th class="n">Kept back</th>' : '') + '<th class="n">Can sell</th></tr></thead><tbody id="sk-rows">' +
       (list.length ? list.map((r) => '<tr data-s="' + esc((r.it.name + ' ' + (r.it.item_no || '') + ' ' + r.it.sizes.map((z) => z.upc).join(' ')).toLowerCase()) + '"><td><b>' + esc(r.it.name) + '</b><small>Counted in ' + esc(plural(r.it.unit || 'each', 2)) + '</small></td>' +
         '<td>' + esc(r.z ? r.z.name : '') + '</td><td class="n">' + show(r.s.on_hand, r) + '</td><td class="n">' + show(r.s.set_aside, r) + '</td>' +
-        '<td class="n">' + (mgr() ? '<button class="lnk skkb" data-skkb="' + r.it.id + '" data-guide="stock-stock-keep">' + (+r.s.kept_back ? show(r.s.kept_back, r) : 'None') + '</button>' : (+r.s.kept_back ? show(r.s.kept_back, r) : '<span class="mut">None</span>')) + '</td>' +
+        (!kbOn() ? '' : '<td class="n">' + (mgr() ? '<button class="lnk skkb" data-skkb="' + r.it.id + '" data-guide="stock-stock-keep">' + (+r.s.kept_back ? show(r.s.kept_back, r) : 'None') + '</button>' : (+r.s.kept_back ? show(r.s.kept_back, r) : '<span class="mut">None</span>')) + '</td>') +
         '<td class="n"><b>' + show(r.s.can_sell, r) + '</b></td></tr>').join('')
-        : '<tr><td colspan="6" class="empty">Nothing here</td></tr>') + '</tbody></table><p class="fmsg" id="sk-none" hidden>No item matches</p></div>' +
-      '<p class="sm mut rvnote">Can sell = on the shelf − set aside for suspended sales and sales sent for review − kept back. The ordering app only offers what you can sell. Kept back covers counting mistakes: the Counter can still sell it.</p>';
+        : '<tr><td colspan="' + (kbOn() ? 6 : 5) + '" class="empty">Nothing here</td></tr>') + '</tbody></table><p class="fmsg" id="sk-none" hidden>No item matches</p></div>' +
+      '<p class="sm mut rvnote">' + (kbOn() ? 'Can sell = on the shelf − set aside for suspended sales and sales sent for review − kept back. Kept back covers counting mistakes: the Counter can still sell it.'
+        : 'Can sell = on the shelf − set aside for suspended sales and sales sent for review.') + '</p>';
   }
 
   // ----- Kept back window (managers+) -----
@@ -615,5 +617,22 @@ export function makeStock(X) {
     S.busy = false;
   }
 
-  return { html, bind, load, start: () => { K(); }, waitingCosts: () => (owner() ? waitingCosts().length : 0) };
+  // ----- Settings → Stock (managers+ change it; saves when switched) -----
+  function setHtml() {
+    const on = kbOn(), dis = mgr() ? '' : ' disabled';
+    return '<div class="card"><h2>Kept back</h2>' +
+      '<label class="lrk"><input type="checkbox" id="ss-kb"' + (on ? ' checked' : '') + dis + ' data-guide="settings-stock-keep-back"> <span><b>Keep some stock back from the ordering app</b></span></label>' +
+      '<p class="sm mut">For counting mistakes: the app won’t offer the last few you choose, so two stores can’t buy the same last carton. The Counter can still sell them. You set the amounts on Stock → Stock.</p>' +
+      (on ? '' : '<p class="sm mut">Off: nothing is kept back. Amounts you set before stay saved for when you turn it back on.</p>') + '</div>';
+  }
+  function bindSet() {
+    const b = q('#ss-kb'); if (!b) return;
+    b.onchange = async () => {
+      try { X.replaceCo(await db.settingsSet(A.cid, { keep_back: b.checked })); K().stock = null; X.say(b.checked ? '✓ Kept back is on' : 'Kept back is off'); }
+      catch (e) { X.say(e.message, true); }
+      X.render();
+    };
+  }
+
+  return { setHtml, bindSet, html, bind, load, start: () => { K(); }, waitingCosts: () => (owner() ? waitingCosts().length : 0) };
 }
