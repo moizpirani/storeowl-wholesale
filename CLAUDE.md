@@ -360,3 +360,18 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   boxes, filters, Find in place; a store row opens its Invoices & payments, a credit / void row opens the invoice. Database `report_sales(company,
   from, to)` (managers+, ≤ 3 years, posted + void with lines, no costs). Demo: ~4 months of made-up buying (Halls slows, Norris stops). Next
   rounds: Profit + Money owed, then Stock + a store's purchase history. Tests: `reports`.
+- **Reports, round 2 = Profit + Money owed (built 2026-12-01, Moiz approved the pictures, then "build it"; branch `reports-2`, NOT on test yet;
+  schema.sql section "Reports, part 2" not yet run on the test database):** **Costs are saved when a sale posts:** `sales.costs` = each line's
+  size cost at that moment (by position; trigger `sales_cost` → `_sale_costs`, posted only, never changed later); `_sale_json` leaves `costs` out
+  (staff never see them; fake `saleOut` too). Older invoices have no costs → today's cost, shown "Estimated". `report_profit(company, from, to)`
+  (managers+; posted only; lines with cost, price, off, rew, rew_name, reason), `report_payers(company)` (managers+; owes, credit limit, past31 =
+  31+ days late, oldest, pays_in = average days invoice → paid over the last 90 days by amount, last payment, checks that came back in 90 days),
+  `margins_set(company, {category: %})` (owners only, settings `margins`). `src/reports.js`: `lineMoney` (damaged / expired credits lose the
+  cost = "Lost on returns"; wrong / didn't order give the cost back), `profit(by item | store | cat)` (lines with no cost left out and counted;
+  tags below cost / under your target / low margin = under half the overall), `priceCheck` (sizes you sell, each level vs cost now: Below cost ·
+  Under your target · A break goes below cost — the picture's third tab "Price level below cost" became "A break goes below cost"), `breaksCost`
+  (break = off − rew; rewards include "Rewards · …" credit memos; by break group / store / level), `payers` (slow = 30+ days or 10+ past terms),
+  `paid` (posted only; by day / store / every payment; not deposited; post-dated checks; checks that came back). `src/reportsui.js`: the 6
+  tiles are built; Price check has the targets card (owners type, Save targets `#rp-mgsave`, typing never redraws) and **Fix price ›** →
+  `X.openItem` → `cat.openItemFrom`. Demo: Seneca breaks + group, Kool Blue below cost at L3, targets, returns, a check that came back, a
+  post-dated check. Tests: `reports2`.

@@ -1127,5 +1127,12 @@ export function makeCatalog(X) {
     };
   }
 
-  return { load, itemsHtml, bindItems, custHtml, bindCust, levelsHtml, bindLevels, licRulesHtml, bindLicRules, openCust, reloadCust };
+  // From a report (Price check → Fix price): open the item on the Items page.
+  function openItemFrom(id) {
+    if (!A.it) A.it = { q: '', f: 'all', cat: '', sel: null, ed: null, orig: '', tab: 'item', err: '', more: PAGE };
+    A.it.sel = null; A.it.ed = null;
+    if (!A.items || !A.items.some((x) => x.id === id)) { X.render(); return; }
+    openItem(id);
+  }
+  return { load, itemsHtml, bindItems, custHtml, bindCust, levelsHtml, bindLevels, licRulesHtml, bindLicRules, openCust, reloadCust, openItemFrom };
 }

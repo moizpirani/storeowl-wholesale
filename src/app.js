@@ -84,7 +84,8 @@ export function startApp(root, db) {
   const pay = makePayments({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), reloadCust: (id) => cat.reloadCust(id),
     openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c) });
   const rpt = makeReports({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b),
-    go: (v) => { A.view = v; render(); }, openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); } });
+    go: (v) => { A.view = v; render(); }, openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); },
+    openItem: (id) => { A.view = 'items'; cat.openItemFrom(id); }, replaceCo: (c) => replaceCo(c) });
   const srl = makeStateRules({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), load: (f) => cat.load(f) });
   const rwd = makeRewards({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), load: (f) => cat.load(f) });
   const ord = makeOrders({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), rewards: () => rwd,

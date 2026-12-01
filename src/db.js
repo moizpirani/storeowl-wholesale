@@ -3,7 +3,7 @@
 
 import { cleanStates } from './states.js';
 import { taxLines, lookIn, taxCheck, itemTax } from './taxes.js';
-import { rewardFor, rewardsCheck, DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso } from './rules.js';
+import { rewardFor, rewardsCheck, DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso, dueDays } from './rules.js';
 
 const who = (u) => (u.email ? { email: u.email } : { phone: phone10(u.phone) });
 export function makeDb(sb) {
@@ -61,6 +61,9 @@ export function makeDb(sb) {
     levelsSet: (id, list) => rpc('levels_set', { p_company: id, p_list: list }),
     settingsSet: (id, p) => rpc('company_settings_set', { p_company: id, p }),
     reportSales: (id, from, to) => rpc('report_sales', { p_company: id, p_from: from, p_to: to }),
+    reportProfit: (id, from, to) => rpc('report_profit', { p_company: id, p_from: from, p_to: to }),
+    reportPayers: (id) => rpc('report_payers', { p_company: id }),
+    marginsSet: (id, p) => rpc('margins_set', { p_company: id, p }),
     items: async (id) => (await rpc('items_list', { p_company: id })).map(pub),
     itemPut: async (id, p) => pub(await rpc('item_put', { p_company: id, p })),
     // A photo goes up first, then the item points to it. No photo (f = null) takes it off.
@@ -345,8 +348,9 @@ export function makeFake(opts) {
       person_id: x.person_id, parent_id: x.id, order_no: x.order_no, created_at: now, updated_at: now, number: null, why: '', lic_reason: '' });
     log(cid, 'backorder made', { customer: x.customer_id, order: x.order_no, total: pr.total });
   }
+  const sizeCost = (cid, sid) => { for (const it of S.items) { if (it.company_id !== cid) continue; const z = (it.sizes || []).find((y) => y.id === sid); if (z) return z.cost == null || z.cost === '' ? null : +z.cost; } return null; };
   function saleOut(x) {
-    const o = copy(x); delete o.company_id; o.kind = o.kind || 'invoice';
+    const o = copy(x); delete o.company_id; delete o.costs; o.kind = o.kind || 'invoice';
     const c = S.customers.find((y) => y.id === x.customer_id) || {};
     o.customer = { id: c.id, name: c.name, store_no: c.store_no, city: c.city, level: c.level, terms: c.terms };
     return o;
@@ -469,6 +473,50 @@ export function makeFake(opts) {
         .map((x) => ({ id: x.id, number: x.number, kind: x.kind || 'invoice', status: x.status, date: x.invoice_date, customer_id: x.customer_id, by: x.posted_by || x.by_name, total: x.total, source: x.source || 'counter',
           void_by: x.void_by || '', void_why: x.void_why || '', void_at: x.void_at || null,
           lines: (x.lines || []).map((l) => ({ item_id: l.item_id || null, size_id: l.size_id || null, name: l.name, size: l.size, category: l.category, shipped: +l.shipped, total: +l.total, reason: l.reason || null, other: !!l.other })) }));
+    },
+    // Reports, round 2 (same as the database): costs saved when it posted, else today's cost (est).
+    async reportProfit(cid, from, to) {
+      need(cid, 'manager');
+      if (to < from) throw new Error('Pick dates up to 3 years apart');
+      return S.sales.filter((x) => x.company_id === cid && x.status === 'posted' && x.invoice_date >= from && x.invoice_date <= to)
+        .sort((a, b) => (a.invoice_date < b.invoice_date ? -1 : a.invoice_date > b.invoice_date ? 1 : (a.number || 0) - (b.number || 0)))
+        .map((x) => ({ id: x.id, number: x.number, kind: x.kind || 'invoice', status: 'posted', date: x.invoice_date, customer_id: x.customer_id, total: x.total, est: !x.costs,
+          lines: (x.lines || []).map((l, i) => ({ item_id: l.item_id || null, size_id: l.size_id || null, name: l.name, size: l.size, category: l.category, shipped: +l.shipped, total: +l.total,
+            reason: l.reason || null, other: !!l.other, price: l.price == null ? null : +l.price, off: +l.off || 0, rew: +l.rew || 0, rew_name: l.rew_name || null,
+            cost: x.costs ? x.costs[i] : (l.other || !l.size_id ? null : sizeCost(cid, l.size_id)) })) }));
+    },
+    async reportPayers(cid) {
+      need(cid, 'manager');
+      const d90 = (() => { const d = new Date(); d.setDate(d.getDate() - 90); return d.toISOString().slice(0, 10); })();
+      return S.customers.filter((c) => c.company_id === cid && c.active).sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)).map((c) => {
+        const o = custOut(c), op = openOf(c), ag = op.aging || {};
+        const lp = S.payments.filter((p) => p.customer_id === c.id && p.status === 'posted').sort((a, b) => (a.received === b.received ? b.number - a.number : a.received < b.received ? 1 : -1))[0];
+        let w = 0, a = 0;
+        S.applies.filter((x) => x.customer_id === c.id && x.from_pay && x.to_sale).forEach((x) => {
+          const p = S.payments.find((y) => y.id === x.from_pay), s = S.sales.find((y) => y.id === x.to_sale);
+          if (!p || !s || p.status !== 'posted' || (s.kind || 'invoice') !== 'invoice' || p.received < d90) return;
+          w += (Date.parse(p.received) - Date.parse(s.invoice_date)) / 864e5 * x.amount; a += x.amount; });
+        return { id: c.id, name: c.name, store_no: c.store_no, city: c.city, phone: c.phone || '', terms: c.terms, due_days: dueDays(c.terms), credit_limit: c.credit_limit == null ? null : c.credit_limit,
+          owes: o.owes, past_due: op.past_due, past31: Math.round(((ag.d60 || 0) + (ag.d90 || 0) + (ag.over || 0)) * 100) / 100,
+          oldest: Math.max(0, ...(op.invoices || []).map((x) => x.late || 0)), pays_in: a ? Math.round(w / a) : null,
+          last_pay: lp ? { date: lp.received, amount: lp.amount } : null,
+          bounced: S.payments.filter((p) => p.customer_id === c.id && p.bounced && String(p.void_at || '').slice(0, 10) >= d90).map((p) => ({ date: String(p.void_at).slice(0, 10), amount: p.amount, check_no: p.check_no || '' })) };
+      });
+    },
+    async marginsSet(cid, p) {
+      const m = need(cid, 'manager');
+      if (m.role !== 'owner') throw new Error('Only owners can change target margins');
+      const out = {};
+      for (const [k, v] of Object.entries(p || {})) {
+        if (!['cigarettes', 'cigars', 'otp', 'snuff', 'vapor', 'pouches', 'hemp', 'beer', 'other'].includes(k)) throw new Error('Pick a category from the list');
+        if (v == null || v === '') continue;
+        if (!(+v >= 0 && +v <= 100)) throw new Error('A target margin is 0 to 100%');
+        out[k] = Math.round(+v * 10) / 10;
+      }
+      const c = S.companies.find((x) => x.id === cid), before = (c.settings || {}).margins || null;
+      c.settings = Object.assign({}, c.settings, { margins: out });
+      log(cid, 'target margins changed', { before, after: out });
+      return out;
     },
     async settingsSet(cid, p) {
       need(cid, 'manager');
@@ -923,6 +971,7 @@ export function makeFake(opts) {
         co.next_invoice = co.next_invoice || 1001;
         s.invoice_date = s.status === 'review' ? (s.sent_at || now).slice(0, 10) : now.slice(0, 10);
         s.number = co.next_invoice++; s.status = 'posted'; s.posted_at = now; s.posted_by = who;
+        s.costs = s.lines.map((l) => (l.other || !l.size_id ? null : sizeCost(cid, l.size_id)));
         log(cid, kind === 'credit' ? 'credit memo posted' : s.source === 'app' ? 'app order completed' : 'invoice posted', { sale: s.id, number: s.number, customer: cu.id, total: s.total, order: s.order_no, license_reason: s.lic_reason || null });
         if (wasApp) backorder(cid, s);
       }

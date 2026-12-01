@@ -4467,3 +4467,100 @@ begin
 end $$;
 revoke execute on function report_sales(uuid,date,date) from public, anon;
 grant execute on function report_sales(uuid,date,date) to authenticated;
+
+-- =====================================================================
+-- Reports, part 2 (2026-12-01): Profit + Money owed (Moiz approved the pictures, then "build it").
+-- Every invoice / credit memo now saves what each line cost the moment it posts (sales.costs, one per line, by position),
+-- so changing a cost later never changes old profit. Invoices posted before this have none: the reports use today's cost
+-- and say "Estimated". Staff never see costs: _sale_json leaves them out.
+-- =====================================================================
+alter table sales add column if not exists costs jsonb;
+
+create or replace function _sale_json(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select to_jsonb(s) - 'company_id' - 'costs' || jsonb_build_object('customer', jsonb_build_object('id', c.id, 'name', c.name, 'store_no', c.store_no, 'city', c.city, 'level', c.level, 'terms', c.terms))
+  from sales s join customers c on c.id = s.customer_id where s.id = p_id $$;
+
+create or replace function _sale_costs() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.status = 'posted' and new.costs is null and (tg_op = 'INSERT' or old.status is distinct from 'posted') then
+    new.costs := coalesce((select jsonb_agg(case when coalesce((t.l->>'other')::boolean, false) or coalesce(t.l->>'size_id', '') = '' then null
+        else (select to_jsonb(z.cost) from item_sizes z where z.id = (t.l->>'size_id')::uuid and z.company_id = new.company_id) end order by t.ord)
+      from jsonb_array_elements(new.lines) with ordinality t(l, ord)), '[]'::jsonb);
+  end if;
+  return new;
+end $$;
+drop trigger if exists sales_cost on sales;
+create trigger sales_cost before insert or update on sales for each row execute function _sale_costs();
+
+-- Posted invoices and credit memos with each line's price, money off (quantity break + reward) and cost.
+-- est = posted before costs were saved (today's cost is used). Owners and managers only.
+create or replace function report_profit(p_company uuid, p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'manager');
+  if p_to < p_from or p_to - p_from > 1100 then raise exception 'pick dates up to 3 years apart'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'number', s.number, 'kind', s.kind, 'status', s.status, 'date', s.invoice_date,
+      'customer_id', s.customer_id, 'total', s.total, 'est', s.costs is null,
+      'lines', (select coalesce(jsonb_agg(jsonb_build_object('item_id', t.l->>'item_id', 'size_id', t.l->>'size_id', 'name', t.l->>'name', 'size', t.l->>'size',
+          'category', t.l->>'category', 'shipped', _num(t.l->'shipped'), 'total', _num(t.l->'total'), 'reason', t.l->>'reason',
+          'other', coalesce((t.l->>'other')::boolean, false), 'price', _num(t.l->'price'), 'off', coalesce(_num(t.l->'off'), 0),
+          'rew', coalesce(_num(t.l->'rew'), 0), 'rew_name', t.l->>'rew_name',
+          'cost', case when s.costs is not null then _num(s.costs -> (t.ord::int - 1))
+            when coalesce(t.l->>'size_id', '') = '' then null
+            else (select z.cost from item_sizes z where z.id = (t.l->>'size_id')::uuid and z.company_id = p_company) end) order by t.ord), '[]'::jsonb)
+        from jsonb_array_elements(s.lines) with ordinality t(l, ord)))
+      order by s.invoice_date, s.number)
+    from sales s where s.company_id = p_company and s.status = 'posted' and s.invoice_date between p_from and p_to), '[]'::jsonb);
+end $$;
+revoke execute on function report_profit(uuid,date,date) from public, anon;
+grant execute on function report_profit(uuid,date,date) to authenticated;
+
+-- Over credit limit and slow payers: every store with what it owes, its limit, past due by age, how many days it takes
+-- to pay (payments in the last 90 days, by amount), its last payment and checks that came back in the last 90 days.
+create or replace function report_payers(p_company uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare c customers; o jsonb; owes numeric; rows jsonb := '[]'::jsonb;
+begin
+  perform _need(p_company, 'manager');
+  for c in select * from customers where company_id = p_company and active order by name loop
+    o := _open_items(c.id, current_date);
+    owes := round(c.opening + coalesce((select sum(total) from sales where customer_id = c.id and status = 'posted'), 0)
+      - coalesce((select sum(amount) from payments where customer_id = c.id and status = 'posted'), 0), 2);
+    rows := rows || jsonb_build_array(jsonb_build_object('id', c.id, 'name', c.name, 'store_no', c.store_no, 'city', c.city, 'phone', c.phone,
+      'terms', c.terms, 'due_days', _due_days(c.terms), 'credit_limit', c.credit_limit, 'owes', owes, 'past_due', o->'past_due',
+      'past31', (o->'aging'->>'d60')::numeric + (o->'aging'->>'d90')::numeric + (o->'aging'->>'over')::numeric,
+      'oldest', coalesce((select max((x->>'late')::int) from jsonb_array_elements(o->'invoices') x), 0),
+      'pays_in', (select round(sum((p.received - s.invoice_date) * a.amount) / nullif(sum(a.amount), 0)) from pay_applies a
+          join payments p on p.id = a.from_pay join sales s on s.id = a.to_sale
+          where a.customer_id = c.id and p.status = 'posted' and s.kind = 'invoice' and p.received >= current_date - 90),
+      'last_pay', (select jsonb_build_object('date', received, 'amount', amount) from payments where customer_id = c.id and status = 'posted' order by received desc, number desc limit 1),
+      'bounced', coalesce((select jsonb_agg(jsonb_build_object('date', p.void_at::date, 'amount', p.amount, 'check_no', p.check_no) order by p.void_at desc)
+          from payments p where p.customer_id = c.id and p.bounced and p.void_at >= now() - interval '90 days'), '[]'::jsonb)));
+  end loop;
+  return rows;
+end $$;
+revoke execute on function report_payers(uuid) from public, anon;
+grant execute on function report_payers(uuid) to authenticated;
+
+-- Target margin per category for Price check (owners only). p = {category: percent 0–100, or null to clear}.
+create or replace function margins_set(p_company uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r text := _need(p_company, 'manager'); before jsonb; k text; v jsonb; out jsonb := '{}'::jsonb;
+begin
+  if r <> 'owner' then raise exception 'only owners can change target margins'; end if;
+  if jsonb_typeof(p) <> 'object' then raise exception 'target margins look wrong'; end if;
+  for k, v in select * from jsonb_each(p) loop
+    if k not in ('cigarettes','cigars','otp','snuff','vapor','pouches','hemp','beer','other') then raise exception 'pick a category from the list'; end if;
+    if _num(v) is null then continue; end if;
+    if _num(v) < 0 or _num(v) > 100 then raise exception 'a target margin is 0 to 100%%'; end if;
+    out := out || jsonb_build_object(k, round(_num(v), 1));
+  end loop;
+  select settings->'margins' into before from companies where id = p_company;
+  update companies set settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{margins}', out) where id = p_company;
+  perform _log(p_company, 'target margins changed', jsonb_build_object('before', before, 'after', out));
+  return out;
+end $$;
+revoke execute on function margins_set(uuid,jsonb) from public, anon;
+grant execute on function margins_set(uuid,jsonb) to authenticated;

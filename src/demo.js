@@ -4,8 +4,10 @@ export async function seedDemo(db) {
   await db.levelsSet(c.id, [{ n: 1, name: 'L1' }, { n: 2, name: 'L2' }, { n: 3, name: 'L3' }]);
   const it = (name, category, unit, sizes, extra) => db.itemPut(c.id, Object.assign({ name, category, unit, age: category === 'other' ? 0 : 21, sizes }, extra || {}));
   const z = (name, n, upc, cost, a, b, cc) => ({ name, n, upc, cost, prices: { 1: a, 2: b, 3: cc } });
-  await it('Seneca Full Flavor Box', 'cigarettes', 'pack', [z('Carton', 10, '014700319017', 28.9, 34.2, 33.9, 33.6), z('Case', 500, '10014700319014', 1445, 1701, 1686, 1671), { name: 'Pack', n: 1, upc: '01470031900', sells: false }], { item_no: '4471', vendor: 'ITG Brands', nacs: '02' });
-  await it('Seneca Menthol Box', 'cigarettes', 'pack', [z('Carton', 10, '014700319024', 28.9, 34.2, 33.9, 33.6)], { vendor: 'ITG Brands' });
+  const brk = (x) => Object.assign(x, { breaks: [{ min: 5, off: 0.3 }, { min: 10, off: 0.6 }] });
+  await it('Seneca Full Flavor Box', 'cigarettes', 'pack', [brk(z('Carton', 10, '014700319017', 28.9, 34.2, 33.9, 33.6)), z('Case', 500, '10014700319014', 1445, 1701, 1686, 1671), { name: 'Pack', n: 1, upc: '01470031900', sells: false }], { item_no: '4471', vendor: 'ITG Brands', nacs: '02', break_group: 'Seneca cartons' });
+  await it('Seneca Menthol Box', 'cigarettes', 'pack', [brk(z('Carton', 10, '014700319024', 28.9, 34.2, 33.9, 33.6))], { vendor: 'ITG Brands', break_group: 'Seneca cartons' });
+  await it('Kool Blue Box', 'cigarettes', 'pack', [z('Carton', 10, '026100005561', 72.05, 74.5, 73.2, 71.2)]);
   await it('Teton Red 100 Box', 'cigarettes', 'pack', [z('Carton', 10, '057125001102', 27.4, 32.7, 32.4, 32.1)]);
   await it('Marlboro Red Box', 'cigarettes', 'pack', [z('Carton', 10, '028200003843', 71.1, 79.9, 79.4, 78.9), { name: 'Pack', n: 1, upc: '02820000384', sells: false }], { vendor: 'Altria', item_no: '2201' });
   await it('Swisher Sweets Grape 2/$1.29', 'cigars', 'cigarillo', [z('Box', 60, '025900412623', 24.1, 29.99, 29.49, 28.99)]);
@@ -113,6 +115,23 @@ export async function seedDemo(db) {
     await db.settingsSet(c.id, { rewards: { on: true, type: 'pct', goal: 'dollars', days: 30, up: 'auto', down: 'grace', show: true, cats_out: ['cigarettes'],
       levels: [{ name: 'Silver', min: 25, rate: 1 }, { name: 'Gold', min: 50, rate: 3 }, { name: 'Platinum', min: 500, rate: 4 }] } });
     await db.rewardsRun(c.id);
+  }
+  // Reports, round 2 pictures: target margins, returns, invoices with rewards, a check that came back, a post-dated check.
+  if (db.S && db.marginsSet) {
+    await db.marginsSet(c.id, { cigarettes: 2, cigars: 18, vapor: 20, pouches: 10, other: 15 });
+    const all = await db.items(c.id), sz = (re) => all.find((x) => re.test(x.name)).sizes.find((y) => y.sells !== false).id;
+    const ago = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); };
+    const back = (r, n) => { db.S.sales.find((x) => x.id === r.id).invoice_date = ago(n); };
+    back(await db.saleSave(c.id, { kind: 'credit', customer_id: halls.id, action: 'complete', lines: [{ size_id: sz(/Grabba/), qty: 2, reason: 'damaged' }, { size_id: sz(/ZYN/), qty: 1, reason: 'expired' }] }), 3);
+    back(await db.saleSave(c.id, { kind: 'credit', customer_id: may.id, action: 'complete', lines: [{ size_id: sz(/Marlboro/), qty: 1, reason: 'wrong' }] }), 2);
+    await db.saleSave(c.id, { customer_id: may.id, action: 'complete', lines: [{ size_id: sz(/Swisher Sweets/), ordered: 6, shipped: 6 }, { size_id: sz(/ZYN/), ordered: 8, shipped: 8 }, { size_id: sz(/Elf Bar/), ordered: 2, shipped: 2 }] });
+    await db.saleSave(c.id, { customer_id: pow.id, action: 'complete', lines: [{ size_id: sz(/Grabba/), ordered: 3, shipped: 3 }, { size_id: sz(/Seneca Menthol/), ordered: 12, shipped: 12 }] });
+    const chk = await db.paymentSave(c.id, { customer_id: pow.id, method: 'check', amount: 600, check_no: '2101', pay: [] });
+    db.S.payments.find((x) => x.id === chk.id).received = ago(6);
+    const dp = await db.depositMake(c.id, { ids: [chk.id] }); Object.assign(db.S.deposits.find((x) => x.id === dp.id), { made_on: ago(5) });
+    await db.paymentReturned(c.id, chk.id, 'Not enough money in the account');
+    const later = new Date(); later.setDate(later.getDate() + 6);
+    await db.paymentSave(c.id, { customer_id: clin.id, method: 'check', amount: 1500, check_no: '4490', check_date: later.toISOString().slice(0, 10), pay: [] });
   }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.
   const role = import.meta.env && import.meta.env.VITE_FAKE_ROLE;

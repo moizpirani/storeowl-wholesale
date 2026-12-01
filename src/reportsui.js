@@ -2,7 +2,8 @@
 // (one date bar, compared with the time before or last year, Print and Export to Excel on each). Owners and managers only.
 // Typing never redraws: Find a report / Find a store hide rows in place.
 import { dollars, shortDate, todayIso, plural, addDays } from './rules.js';
-import { REPORTS, PRESETS, presetRange, compareRange, compareText, minusYear, summary, byStore, stopped, byItem, byCategory, byWho, credits, voids, toCsv, daysBetween } from './reports.js';
+import { REPORTS, PRESETS, presetRange, compareRange, compareText, minusYear, summary, byStore, stopped, byItem, byCategory, byWho, credits, voids, toCsv, daysBetween, profit, priceCheck, breaksCost, payers, paid, METHODS } from './reports.js';
+import { CATEGORIES, catName, settingsOf } from './rules.js';
 
 export function makeReports(X) {
   const { A, db, root, esc } = X;
@@ -32,15 +33,27 @@ export function makeReports(X) {
     if (['items', 'cats'].includes(s.k)) return { from: cmp.from < cur.from ? cmp.from : cur.from, to: cur.to };
     return cur;
   }
+  const PROFIT = ['p_item', 'p_store', 'p_cat', 'p_off'];
+  const withItems = (p) => Promise.all([p, A.items ? A.items : db.items(A.cid)]).then(([d, it]) => { A.items = it; return d; });
+  // What each report reads: [key, the dates checked, how to get it].
+  function fetcher() {
+    const s = S(), { cur } = ranges(), t = today(), cid = A.cid;
+    if (PROFIT.includes(s.k)) return ['p|' + cur.from + '|' + cur.to, cur, () => (s.k === 'p_off' ? withItems(db.reportProfit(cid, cur.from, cur.to)) : db.reportProfit(cid, cur.from, cur.to))];
+    if (s.k === 'p_check') { const f = addDays(t, -29); return ['c|' + f + '|' + t, { from: f, to: t }, () => withItems(db.reportSales(cid, f, t))]; }
+    if (s.k === 'slow') return ['w|' + t, { from: t, to: t }, () => db.reportPayers(cid)];
+    if (s.k === 'paid') return ['y|' + cur.from + '|' + cur.to, cur, () => db.payments(cid, cur.from, cur.to)];
+    const r = need(); return [s.k + '|' + r.from + '|' + r.to, r, () => db.reportSales(cid, r.from, r.to)];
+  }
   function load() {
-    const s = S(), r = need(), key = s.k + '|' + r.from + '|' + r.to;
+    const s = S(), [key, r, get] = fetcher();
     if (s.key === key || s.busy) return;
     if (r.to < r.from) { s.err = 'Pick a start date before the end date'; return; }
     s.busy = true; s.err = '';
     const cid = A.cid;
-    db.reportSales(cid, r.from, r.to).then((d) => { if (A.cid !== cid) return; s.data = d; s.key = key; s.busy = false; X.render(); })
+    get().then((d) => { if (A.cid !== cid) return; s.data = d; s.key = key; s.busy = false; X.render(); })
       .catch((e) => { s.busy = false; s.err = e.message; s.key = key; X.render(); });
   }
+  const margins = () => settingsOf(X.co()).margins || {};
   const custs = () => A.custs || [];
 
   // ---------- the Reports page ----------
@@ -155,8 +168,149 @@ export function makeReports(X) {
         (rows || '<tr><td colspan="7" class="mut">Nothing was voided in these dates.</td></tr>') + '</tbody></table></div>',
         csv: [['#', 'Invoice date', 'Store', 'Total', 'Rang up by', 'Voided by', 'Why']].concat(L.map((x) => [x.number, x.date, x.name, x.total, x.rang, x.by, x.why])) };
     }
+    if (PROFIT.slice(0, 3).includes(s.k)) return profitHtml(D, cur);
+    if (s.k === 'p_off') return offHtml(D, cur);
+    if (s.k === 'p_check') return checkHtml(D);
+    if (s.k === 'slow') return slowHtml(D);
+    if (s.k === 'paid') return paidHtml(D, cur);
     return { html: '', csv: [] };
   }
+
+  // ---------- Reports, round 2: Profit ----------
+  const nW = (n, w) => n + ' ' + plural(w, n);
+  const pc = (m) => (m == null ? '—' : m.toFixed(1) + '%');
+  const red = (t) => '<span class="rpred">' + t + '</span>', org = (t) => '<span class="rpor">' + t + '</span>';
+  const sub = (n, x) => '<b>' + esc(n) + '</b>' + (x ? '<small class="mut">' + esc(x) + '</small>' : '');
+  const tbl = (head, body, cols, empty) => '<div class="tcard"><table class="t"><thead><tr>' + head + '</tr></thead><tbody id="rp-rows">' + (body || '<tr><td colspan="' + cols + '" class="mut">' + empty + '</td></tr>') + '</tbody></table></div>';
+  const th = (L) => L.map((h) => (h[0] === '#' ? '<th class="n">' + esc(h.slice(1)) + '</th>' : '<th>' + esc(h) + '</th>')).join('');
+  function estNote(R) {
+    const bits = [];
+    if (R.est) bits.push(nW(R.est, 'invoice') + ' from before costs were saved use today’s cost <span class="tag grey">Estimated</span>');
+    if (R.nocost.lines) bits.push(nW(R.nocost.lines, 'line') + ' (' + $(R.nocost.dollars) + ') had no cost and are left out');
+    return bits.length ? '<div class="rpnote sm">' + bits.join(' · ') + '</div>' : '';
+  }
+  function profitHtml(D, cur) {
+    const s = S(), by = s.k === 'p_item' ? 'item' : s.k === 'p_store' ? 'store' : 'cat';
+    const R = profit(D, cur, by, custs(), margins());
+    const cats = [...new Set(R.rows.map((x) => x.category))].filter(Boolean);
+    const ok = (x) => (by === 'item' && s.f !== 'all' && !['below', 'under', 'low'].includes(s.f) ? x.category === s.f : true) && (['below', 'under', 'low'].includes(s.f) ? x.tag === s.f || (s.f === 'under' && x.tag === 'below') : true);
+    const tag = (x) => x.tag === 'below' ? '<span class="tag bad">Below cost</span>' : x.tag === 'under' ? '<span class="tag need">Under your ' + x.target + '% target</span>' : x.tag === 'low' ? '<span class="tag need">Low margin</span>' : '';
+    const mcell = (x) => (x.tag === 'below' ? red(pc(x.margin)) : x.tag ? org(pc(x.margin)) : pc(x.margin));
+    const pcell = (x) => (x.profit < 0 ? red($(x.profit)) : '<b>' + $(x.profit) + '</b>');
+    const L = R.rows.filter(ok), filt = by === 'item' ? [['all', 'All']].concat(cats.map((k) => [k, catName(k)])).concat([['under', 'Under target or below cost']])
+      : by === 'store' ? [['all', 'All stores'], ['low', 'Low margin']] : [['all', 'All'], ['under', 'Under target or below cost']];
+    const sf = filt.some((f) => f[0] === s.f) ? s.f : 'all';
+    let head, rows, csv;
+    if (by === 'store') {
+      head = th(['Store', '#Sales', '#Cost', '#Money off', '#Lost on returns', '#Profit', '#Margin', '']);
+      rows = L.map((x) => '<tr class="rprow" data-rpcust="' + x.k + '" data-s="' + esc((x.name + ' ' + x.sub).toLowerCase()) + '"><td>' + sub(x.name, x.sub) + '</td><td class="n">' + $(x.sold) + '</td><td class="n">' + $(x.cost) + '</td><td class="n">' + $(x.off) + '</td><td class="n">' + $(x.lost) + '</td><td class="n">' + pcell(x) + '</td><td class="n">' + mcell(x) + '</td><td>' + tag(x) + '</td></tr>').join('');
+      csv = [['Store', 'Store #', 'Sales', 'Cost', 'Money off', 'Lost on returns', 'Profit', 'Margin %']].concat(L.map((x) => [x.name, x.sub.replace('Store #', ''), x.sold, x.cost, x.off, x.lost, x.profit, x.margin]));
+    } else {
+      head = th([by === 'item' ? 'Item' : 'Category', '#Sold', '#Sales', '#Cost', '#Profit', '#Margin', '']);
+      rows = L.map((x) => '<tr data-s="' + esc((x.name + ' ' + x.sub).toLowerCase()) + '"><td>' + sub(x.name, x.sub) + '</td><td class="n">' + x.units + '</td><td class="n">' + $(x.sold) + '</td><td class="n">' + $(x.cost) + '</td><td class="n">' + pcell(x) + '</td><td class="n">' + mcell(x) + '</td><td>' + tag(x) + '</td></tr>').join('');
+      csv = [[by === 'item' ? 'Item' : 'Category'].concat(by === 'item' ? ['Size'] : []).concat(['Sold', 'Sales', 'Cost', 'Profit', 'Margin %'])].concat(L.map((x) => [x.name].concat(by === 'item' ? [x.sub] : []).concat([x.units, x.sold, x.cost, x.profit, x.margin])));
+    }
+    const kp = '<div class="rpkpis">' + (by === 'store' ? kpi('Profit', $(R.profit)) + kpi('Margin', pc(R.margin)) + kpi('Money off you gave', $(R.off), '', 'breaks + rewards') + kpi('Lost on returns', $(R.lost), R.lost ? 'rpdn' : '', 'damaged / expired')
+      : kpi('Sold', $(R.sold)) + kpi('Cost', $(R.cost)) + kpi('Profit', $(R.profit), R.profit < 0 ? 'rpdn' : '') + kpi('Margin', pc(R.margin))) + '</div>';
+    const foot = by === 'store' ? 'Money off = quantity breaks and rewards. Lost on returns = damaged or expired items you credited (they can’t be sold again). Tap a store to see its invoices and payments.'
+      : 'Profit = what you sold it for − what it cost you that day. Credit memos come off; wrong items and items they didn’t order go back on the shelf.' + (by === 'item' || by === 'cat' ? ' Targets are set on Price check.' : '');
+    return { html: dateBar(false) + estNote(R) + kp + '<div class="rpbar">' + seg('rpf', filt, sf, 'reports-report-filter') + (by === 'cat' ? '' : find(by === 'store' ? 'Find a store' : 'Find an item')) + '</div>' +
+      tbl(head, rows, 8, 'No sales in these dates.') + '<p class="sm mut">' + foot + '</p>', csv };
+  }
+  function offHtml(D, cur) {
+    const s = S(), R = breaksCost(D, cur, A.items || [], custs()), v = ['groups', 'stores', 'levels'].includes(s.f) ? s.f : 'groups';
+    let head, rows, csv;
+    if (v === 'stores') {
+      head = th(['Store', '#Quantity breaks', '#Rewards', '#Money off', '#Share of what they bought']);
+      rows = R.stores.map((x) => '<tr class="rprow" data-rpcust="' + x.id + '" data-s="' + esc((x.name + ' ' + x.store_no).toLowerCase()) + '"><td>' + sub(x.name, x.store_no ? 'Store #' + x.store_no : '') + '</td><td class="n">' + $(x.breaks) + '</td><td class="n">' + $(x.rewards) + '</td><td class="n"><b>' + $(x.total) + '</b></td><td class="n">' + x.share + '%</td></tr>').join('');
+      csv = [['Store', 'Store #', 'Quantity breaks', 'Rewards', 'Money off', 'Share %']].concat(R.stores.map((x) => [x.name, x.store_no, x.breaks, x.rewards, x.total, x.share]));
+    } else if (v === 'levels') {
+      head = th(['Rewards level', '#Stores', '#Money off on invoices', '#Paid as store credit', '#Total']);
+      rows = R.levels.map((x) => '<tr data-s="' + esc(x.name.toLowerCase()) + '"><td><b>' + esc(x.name) + '</b></td><td class="n">' + x.stores + '</td><td class="n">' + $(x.off) + '</td><td class="n">' + $(x.credit) + '</td><td class="n"><b>' + $(x.total) + '</b></td></tr>').join('');
+      csv = [['Rewards level', 'Stores', 'Money off on invoices', 'Paid as store credit', 'Total']].concat(R.levels.map((x) => [x.name, x.stores, x.off, x.credit, x.total]));
+    } else {
+      head = th(['Break group or item', '#Sold at a break', '#Sold at full price', '#Money off', '#Margin after', '#Stores that got it']);
+      rows = R.groups.map((x) => '<tr data-s="' + esc((x.name + ' ' + x.sub).toLowerCase()) + '"><td>' + sub(x.name, x.sub) + '</td><td class="n">' + x.at + '</td><td class="n">' + x.full + '</td><td class="n"><b>' + $(x.off) + '</b></td><td class="n">' + (x.margin != null && x.margin < 0 ? red(pc(x.margin)) : pc(x.margin)) + '</td><td class="n">' + x.stores + '</td></tr>').join('');
+      csv = [['Break group or item', 'Size', 'Sold at a break', 'Sold at full price', 'Money off', 'Margin after %', 'Stores']].concat(R.groups.map((x) => [x.name, x.sub, x.at, x.full, x.off, x.margin, x.stores]));
+    }
+    return { html: dateBar(false) + '<div class="rpkpis">' + kpi('Quantity breaks', $(R.breaks)) + kpi('Rewards', $(R.rewards)) + kpi('Total money off', $(R.total)) + kpi('Share of sales', R.share + '%') + '</div>' +
+      '<div class="rpbar">' + seg('rpf', [['groups', 'By break group'], ['stores', 'By store'], ['levels', 'Rewards by level']], v, 'reports-report-filter') + find('Find an item or store') + '</div>' +
+      tbl(head, rows, 6, v === 'levels' ? 'No rewards were given in these dates.' : 'No money off was given in these dates.') +
+      '<p class="sm mut">' + (v === 'groups' ? 'Sold at a break = units that got money off. Margin after = what you kept after the break.' : v === 'levels' ? 'Rewards paid as store credit are the credit memos made on the 1st.' : 'Share = money off ÷ what they would have paid without it.') + '</p>', csv };
+  }
+  function checkHtml(D) {
+    const s = S(), own = X.isOwner(), mg = margins(), sold = {};
+    D.forEach((x) => { if (x.status === 'posted' && x.kind !== 'credit') (x.lines || []).forEach((l) => { if (l.size_id) sold[l.size_id] = (sold[l.size_id] || 0) + (+l.shipped || 0); }); });
+    const R = priceCheck(A.items || [], (X.co() || {}).levels || [], mg, sold);
+    const v = ['below', 'under', 'breaks'].includes(s.f) ? s.f : 'below', L = R[v];
+    const have = [...new Set((A.items || []).filter((it) => it.active !== false).map((it) => it.category || 'other'))];
+    const cats = CATEGORIES.filter((c) => have.includes(c[0]) || mg[c[0]] != null);
+    const targets = '<div class="card" style="margin-bottom:14px"><h2>Your target margin' + (own ? '' : ' <small class="mut">· owners change</small>') + '</h2>' +
+      (cats.length ? '<div class="rpmg">' + cats.map(([k, n]) => '<label class="sm">' + esc(n) + ' <input class="inp" inputmode="decimal" data-rpmg="' + k + '" value="' + (mg[k] == null ? '' : mg[k]) + '" placeholder="—"' + (own ? '' : ' disabled') + ' data-guide="reports-check-target"> %</label>').join('') +
+        (own ? '<button class="btn amber" id="rp-mgsave" disabled data-guide="reports-check-save">Save targets</button>' : '') + '</div>' : '<p class="sm mut">Add items first.</p>') +
+      '<p class="sm mut" style="margin:8px 0 0">Margin = (price − cost) ÷ price. Leave a box empty for no target.</p></div>';
+    const lv = (n) => 'Level ' + n;
+    let head, rows, csv;
+    if (v === 'breaks') {
+      head = th(['Item', '#Cost now', '#Lowest price', 'Which level', 'Break', '#After the break', '#Margin', '#Sold last 30 days', '']);
+      rows = L.map((x) => '<tr data-s="' + esc((x.name + ' ' + x.size).toLowerCase()) + '"><td>' + sub(x.name, x.size) + '</td><td class="n">' + $(x.cost) + '</td><td class="n">' + $(x.price) + '</td><td>' + lv(x.level) + '</td><td>' + x.min + '+</td><td class="n">' + $(x.after) + '</td><td class="n">' + red(pc(x.margin)) + '</td><td class="n">' + x.sold + '</td><td>' + fix(x) + '</td></tr>').join('');
+      csv = [['Item', 'Size', 'Cost now', 'Lowest price', 'Level', 'Break at', 'After the break', 'Margin %', 'Sold last 30 days']].concat(L.map((x) => [x.name, x.size, x.cost, x.price, x.level, x.min, x.after, x.margin, x.sold]));
+    } else {
+      head = th(['Item', '#Cost now', '#Lowest price', v === 'below' ? 'Below cost at' : 'Which level', '#Margin', v === 'under' ? '#Target' : '#Sold last 30 days'].concat(v === 'under' ? ['#Sold last 30 days', ''] : ['']));
+      rows = L.map((x) => '<tr data-s="' + esc((x.name + ' ' + x.size).toLowerCase()) + '"><td>' + sub(x.name, x.size) + '</td><td class="n">' + $(x.cost) + '</td><td class="n">' + $(x.price) + '</td><td>' + (v === 'below' ? x.levels.map(lv).join(', ') : lv(x.level)) + '</td><td class="n">' + (v === 'below' ? red(pc(x.margin)) : org(pc(x.margin))) + '</td>' +
+        (v === 'under' ? '<td class="n">' + x.target + '%</td>' : '') + '<td class="n">' + x.sold + '</td><td>' + fix(x) + '</td></tr>').join('');
+      csv = [['Item', 'Size', 'Cost now', 'Lowest price', 'Level', 'Margin %', 'Target %', 'Sold last 30 days']].concat(L.map((x) => [x.name, x.size, x.cost, x.price, v === 'below' ? x.levels.join(' ') : x.level, x.margin, x.target == null ? '' : x.target, x.sold]));
+    }
+    return { html: '<div class="rpkpis">' + kpi('Below cost', R.below.length, R.below.length ? 'rpdn' : '') + kpi('Under your target', R.under.length, R.under.length ? 'rpdn' : '') + kpi('A break goes below cost', R.breaks.length, R.breaks.length ? 'rpdn' : '') + '</div>' + targets +
+      '<div class="rpbar">' + seg('rpf', [['below', 'Below cost (' + R.below.length + ')'], ['under', 'Under your target (' + R.under.length + ')'], ['breaks', 'A break goes below cost (' + R.breaks.length + ')']], v, 'reports-report-filter') + find('Find an item') + '</div>' +
+      tbl(head, rows, 9, v === 'below' ? 'Every price is above cost.' : v === 'under' ? 'Nothing is under your targets.' : 'No break takes a price below cost.') +
+      '<p class="sm mut">Prices as they are now, at each of your price levels (shown by number only). Fix price opens the item.</p>', csv, noDates: true };
+  }
+  const fix = (x) => '<button class="btn sm" data-rpitem="' + x.item_id + '" data-guide="reports-check-fix">Fix price ›</button>';
+
+  // ---------- Reports, round 2: Money owed ----------
+  function slowHtml(D) {
+    const s = S(), R = payers(D), v = ['all', 'over', 'past', 'slow', 'back'].includes(s.f) ? s.f : 'all';
+    const L = v === 'over' ? R.over : v === 'past' ? R.rows.filter((x) => x.past31 > 0.004) : v === 'slow' ? R.slow : v === 'back' ? R.back : R.rows;
+    const tags = (x) => (x.over ? '<span class="tag bad">' + $(x.over) + ' over</span> ' : '') + (x.back ? '<span class="tag bad">Check came back</span> ' : '') + (x.slow ? '<span class="tag need">Slow</span> ' : '') + (!x.over && !x.back && !x.slow && x.past31 ? '<span class="tag need">Past due</span>' : '');
+    const lastPay = (x) => (x.back && x.bounced[0] ? esc(shortDate(x.bounced[0].date, true)) + ' · check came back' : x.last_pay ? esc(shortDate(x.last_pay.date, true)) + ' · ' + $(x.last_pay.amount) : '<span class="mut">None yet</span>');
+    const rows = L.map((x) => '<tr class="rprow" data-rpcust="' + x.id + '" data-s="' + esc((x.name + ' ' + x.store_no + ' ' + x.city + ' ' + x.phone).toLowerCase()) + '"><td>' + sub(x.name, x.store_no ? 'Store #' + x.store_no : x.city) + '</td><td class="n"><b>' + $(x.owes) + '</b></td><td class="n">' + (x.limit == null ? '—' : $(x.limit)) + '</td>' +
+      '<td class="n">' + (x.past31 > 0.004 ? org($(x.past31)) : $(0)) + '</td><td class="n">' + (x.pays_in == null ? '<span class="mut">—</span>' : x.slow ? red(x.pays_in + ' days') : x.pays_in + ' days') + '</td><td>' + lastPay(x) + '</td><td>' + esc(x.phone || '') + '</td><td>' + tags(x) + '</td></tr>').join('');
+    return { html: '<div class="rpkpis">' + kpi('Over their limit', nW(R.over.length, 'store'), R.over.length ? 'rpdn' : '', R.over.length ? $(R.overBy) + ' over' : '') + kpi('Past due 31+ days', $(R.past31), R.past31 ? 'rpdn' : '') +
+      kpi('Slow payers', nW(R.slow.length, 'store')) + kpi('Checks came back', R.back.length, R.back.length ? 'rpdn' : '', 'last 90 days') + '</div>' +
+      '<div class="rpbar">' + seg('rpf', [['all', 'Everyone to call (' + R.rows.length + ')'], ['over', 'Over limit (' + R.over.length + ')'], ['past', 'Past due 31+ (' + R.pastN + ')'], ['slow', 'Slow payers (' + R.slow.length + ')'], ['back', 'Checks came back (' + R.back.length + ')']], v, 'reports-report-filter') + find('Find a store') + '</div>' +
+      tbl(th(['Store', '#Owes', '#Credit limit', '#Past due 31+', '#Pays in', 'Last payment', 'Phone', '']), rows, 8, 'Nobody to call. Every store is paying on time.') +
+      '<p class="sm mut">Pays in = days, on average, from the invoice to paid (last 90 days). Slow = 30 days or more, or 10+ days past their terms. Tap a store to see its invoices and payments.</p>',
+      csv: [['Store', 'Store #', 'Owes', 'Credit limit', 'Over by', 'Past due 31+', 'Pays in (days)', 'Last payment', 'Last payment amount', 'Checks came back', 'Phone']]
+        .concat(L.map((x) => [x.name, x.store_no, x.owes, x.limit, x.over, x.past31, x.pays_in, x.last_pay ? x.last_pay.date : '', x.last_pay ? x.last_pay.amount : '', x.back, x.phone])), noDates: true };
+  }
+  function paidHtml(D, cur) {
+    const s = S(), R = paid(D.rows || [], cur, D.held || []), v = ['days', 'stores', 'list'].includes(s.f) ? s.f : 'days', T = R.total;
+    const mcol = METHODS.filter((m) => m[0] !== 'other' || T.other);
+    const nums = (o) => mcol.map((m) => '<td class="n">' + $(o[m[0]]) + '</td>').join('') + '<td class="n"><b>' + $(o.total) + '</b></td>';
+    let head, rows, csv;
+    if (v === 'stores') {
+      head = th(['Store'].concat(mcol.map((m) => '#' + m[1])).concat(['#Total']));
+      rows = R.stores.map((x) => '<tr class="rprow" data-rpcust="' + x.id + '" data-s="' + esc((x.name + ' ' + x.store_no).toLowerCase()) + '"><td>' + sub(x.name, x.store_no ? 'Store #' + x.store_no : '') + '</td>' + nums(x) + '</tr>').join('');
+      csv = [['Store', 'Store #'].concat(mcol.map((m) => m[1])).concat(['Total'])].concat(R.stores.map((x) => [x.name, x.store_no].concat(mcol.map((m) => x[m[0]])).concat([x.total])));
+    } else if (v === 'list') {
+      head = th(['Payment #', 'Date', 'Store', 'How', 'Check #', '#Amount', 'Bank']);
+      rows = R.list.map((p) => '<tr data-s="' + esc(((p.customer || {}).name + ' ' + p.number + ' ' + (p.check_no || '')).toLowerCase()) + '"><td>#' + esc(p.number) + '</td><td>' + esc(shortDate(p.received, true)) + '</td><td>' + esc((p.customer || {}).name || '') + '</td><td>' + esc((METHODS.find((m) => m[0] === p.method) || [0, 'Other'])[1]) + '</td><td>' + esc(p.check_no || '') + '</td><td class="n"><b>' + $(p.amount) + '</b></td><td>' + bank(p) + '</td></tr>').join('');
+      csv = [['Payment #', 'Date', 'Store', 'How', 'Check #', 'Amount']].concat(R.list.map((p) => [p.number, p.received, (p.customer || {}).name || '', p.method, p.check_no || '', +p.amount]));
+    } else {
+      head = th(['Day'].concat(mcol.map((m) => '#' + m[1])).concat(['#Total', 'Bank']));
+      rows = R.days.map((x) => '<tr data-s="' + esc(x.date) + '"><td>' + esc(shortDate(x.date, true)) + '</td>' + nums(x) + '<td>' + (x.wait > 0.004 ? '<span class="tag need">' + $(x.wait) + ' not deposited</span>' : x.cash + x.check > 0 ? '<span class="tag ok">Deposited ✓</span>' : '') + '</td></tr>').join('');
+      csv = [['Day'].concat(mcol.map((m) => m[1])).concat(['Total', 'Not deposited'])].concat(R.days.map((x) => [x.date].concat(mcol.map((m) => x[m[0]])).concat([x.total, x.wait])));
+    }
+    const side = '<div><div class="card"><h2>Post-dated checks coming due</h2>' + (R.held.length ? '<table class="t tsm"><tbody>' + R.held.slice(0, 12).map((p) => '<tr><td>' + esc(shortDate(p.check_date, true)) + '</td><td>' + esc((p.customer || {}).name || '') + '</td><td class="n">' + $(p.amount) + '</td></tr>').join('') + '</tbody></table>' : '<p class="sm mut">None waiting.</p>') + '</div>' +
+      '<div class="card"><h2>Checks came back</h2>' + (R.back.length ? '<table class="t tsm"><tbody>' + R.back.map((p) => '<tr><td>' + esc(shortDate(p.received, true)) + '</td><td>' + esc((p.customer || {}).name || '') + (p.check_no ? ' · #' + esc(p.check_no) : '') + '</td><td class="n rpred">' + $(p.amount) + '</td></tr>').join('') + '</tbody></table>' : '<p class="sm mut">None in these dates.</p>') + '</div></div>';
+    return { html: dateBar(false) + '<div class="rpkpis">' + kpi('Received', $(T.total)) + mcol.map((m) => kpi(m[1], $(T[m[0]]))).join('') + '</div>' +
+      '<div class="rp2"><div><div class="rpbar">' + seg('rpf', [['days', 'By day'], ['stores', 'By store'], ['list', 'Every payment']], v, 'reports-report-filter') + (v === 'days' ? '' : find(v === 'list' ? 'Find a store, # or check #' : 'Find a store')) + '</div>' +
+      tbl(head, rows, 8, 'No payments in these dates.') + '</div>' + side + '</div>' +
+      '<p class="sm mut">Deposits are made on the Payments page. Store credit used and credit memos aren’t money in, so they don’t count; a check that came back doesn’t either.</p>', csv };
+  }
+  const bank = (p) => (!['cash', 'check'].includes(p.method) ? '<span class="mut">Goes to the bank by itself</span>' : p.deposit ? 'Deposit #' + esc(p.deposit.number) : '<span class="tag need">Not deposited yet</span>');
+
   function reportHtml() {
     const s = S(), r = rep(s.k);
     load();
@@ -172,7 +326,7 @@ export function makeReports(X) {
     $$('[data-rpopen]').forEach((b) => { b.onclick = () => {
       const r = rep(b.dataset.rpopen); if (!r) return;
       if (r.link) { X.go(r.link); return; }
-      Object.assign(s, { k: r.k, f: 'all', data: null, key: '', err: '' }); X.render(); }; });
+      Object.assign(s, { k: r.k, f: { p_off: 'groups', p_check: 'below', paid: 'days' }[r.k] || 'all', data: null, key: '', err: '' }); X.render(); }; });
     const qq = q('#rp-q'); if (qq) qq.oninput = () => { s.q = qq.value; const w = qq.value.trim().toLowerCase();
       $$('[data-rpopen]').forEach((t) => { t.hidden = !!w && !t.dataset.s.includes(w); });
       $$('.rpgrp').forEach((g) => { g.hidden = !g.querySelector('[data-rpopen]:not([hidden])'); }); };
@@ -190,6 +344,18 @@ export function makeReports(X) {
     const fd = q('#rp-find'); if (fd) fd.oninput = () => { const w = fd.value.trim().toLowerCase(); $$('#rp-rows tr[data-s]').forEach((tr) => { tr.hidden = !!w && !tr.dataset.s.includes(w); }); };
     $$('[data-rpcust]').forEach((tr) => { tr.onclick = () => X.openCust(tr.dataset.rpcust, 'account'); });
     $$('[data-rpinv]').forEach((tr) => { tr.onclick = () => X.openInvoice(tr.dataset.rpinv); });
+    $$('[data-rpitem]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); X.openItem(b.dataset.rpitem); }; });
+    // Price check targets: typing only turns Save on (never redraws).
+    const mgs = q('#rp-mgsave'), mgIn = $$('[data-rpmg]');
+    mgIn.forEach((i) => { i.oninput = () => { if (mgs) mgs.disabled = false; }; });
+    if (mgs) mgs.onclick = async () => {
+      const p = {}; mgIn.forEach((i) => { p[i.dataset.rpmg] = i.value.trim() === '' ? null : i.value.trim().replace('%', ''); });
+      const bad = Object.values(p).find((v) => v != null && !(+v >= 0 && +v <= 100));
+      if (bad != null) { X.say('A target margin is 0 to 100%', true); return; }
+      mgs.disabled = true;
+      try { const out = await db.marginsSet(A.cid, p); const c = X.co(); X.replaceCo(Object.assign({}, c, { settings: Object.assign({}, c.settings, { margins: out }) })); X.say('✓ Targets saved'); X.render(); }
+      catch (e) { mgs.disabled = false; X.say(e.message, true); }
+    };
     const r = rep(s.k), out = s.out || (A.rp && A.rp.out) || {};
     const title = () => { const { cur } = ranges(); return ((X.co() || {}).name || '') + ' · ' + (r ? r.t : '') + (out.noDates ? ' · ' + shortDate(today(), true) : ' · ' + shortDate(cur.from, true) + ' – ' + shortDate(cur.to, true)); };
     const cs = q('#rp-csv'); if (cs) cs.onclick = () => {
