@@ -4,6 +4,7 @@
 import { cleanStates } from './states.js';
 import { DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso } from './rules.js';
 
+const who = (u) => (u.email ? { email: u.email } : { phone: phone10(u.phone) });
 export function makeDb(sb) {
   async function rpc(name, args) {
     const { data, error } = await sb.rpc(name, args || {});
@@ -21,8 +22,19 @@ export function makeDb(sb) {
   // Item photos are public (invoices and the store app show them): each gets its plain web address.
   const pub = (it) => { if (it && it.photo) it.photo_url = sb.storage.from('item-photos').getPublicUrl(it.photo).data.publicUrl; return it; };
   return {
-    async session() { const { data } = await sb.auth.getSession(); return data.session ? { email: data.session.user.email } : null; },
-    onAuth(fn) { sb.auth.onAuthStateChange(function (ev, s) { fn(s ? { email: s.user.email } : null); }); },
+    async session() { const { data } = await sb.auth.getSession(); return data.session ? who(data.session.user) : null; },
+    onAuth(fn) { sb.auth.onAuthStateChange(function (ev, s) { fn(s ? who(s.user) : null); }); },
+    // The store app signs in with a text code to a US cell phone.
+    async sendPhoneCode(ph) {
+      const d = phone10(ph); if (!/^\d{10}$/.test(d)) throw new Error('Type your 10-digit cell number');
+      const { error } = await sb.auth.signInWithOtp({ phone: '+1' + d, options: { shouldCreateUser: true } });
+      if (error) throw new Error(plain(error.message));
+    },
+    async verifyPhoneCode(ph, code) {
+      const { error } = await sb.auth.verifyOtp({ phone: '+1' + phone10(ph), token: code, type: 'sms' });
+      if (error) throw new Error(plain(error.message));
+    },
+    appBrand: (id) => rpc('app_brand', { p_company: id }),
     async sendCode(email) {
       const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
       if (error) throw new Error(plain(error.message));
@@ -330,6 +342,7 @@ export function makeFake(opts) {
     // Pretend only: act as someone else (an email, or {phone}) without signing in — for tests and the demo.
     _as(who) { me = typeof who === 'string' ? { email: who } : who && who.phone ? { phone: phone10(who.phone) } : null; },
     // The store app signs in with a phone: a text code (pretend: always 123456).
+    async appBrand(cid) { const co = S.companies.find((x) => x.id === cid); if (!co) return null; const ap = (co.settings || {}).app || {}; return { name: co.name, color: ap.color || '', logo: ap.logo || '' }; },
     async sendPhoneCode(ph) { const d = phone10(ph); if (!/^\d{10}$/.test(d)) throw new Error('Type your 10-digit cell number'); api.lastCode = '123456'; api.codeFor = d; },
     async verifyPhoneCode(ph, code) {
       const d = phone10(ph);

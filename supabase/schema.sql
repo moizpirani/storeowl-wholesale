@@ -3718,3 +3718,14 @@ grant execute on function store_people_list(uuid,uuid), store_person_put(uuid,uu
   app_orders(uuid,uuid), app_people(uuid,uuid), app_person_put(uuid,uuid,jsonb), app_person_remove(uuid,uuid,uuid) to authenticated;
 revoke execute on function _store_me(uuid,uuid), _stock_raw(uuid), _owes_now(uuid), _order_flags(customers,numeric), store_people_list_raw(uuid,uuid),
   _app_backorder(), _my_phone() from public, anon, authenticated;
+
+-- =====================================================================
+-- Phase 5, part 2 (2026-12-01): the store app's sign-in page shows the wholesaler from the invite link (order…?w=<company>).
+-- Only the name, color and logo — anyone with the link may see that much, nothing else.
+-- =====================================================================
+create or replace function app_brand(p_company uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('name', name, 'color', coalesce(settings->'app'->>'color', ''), 'logo', coalesce(settings->'app'->>'logo', ''))
+  from companies where id = p_company $$;
+revoke execute on function app_brand(uuid) from public;
+grant execute on function app_brand(uuid) to anon, authenticated;

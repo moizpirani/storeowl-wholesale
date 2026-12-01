@@ -273,3 +273,29 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   `S.kb`, amount in the item's main size, saved in the smallest unit as `items.keep_back` via `keep_back_set`, managers+, logged "kept back
   changed") and **Keep back for a category…**. `stock_list`: can_sell = on hand − set aside − kept back (never below 0); when off, kept_back = 0
   and amounts stay saved. The Counter can still sell kept-back stock; only the ordering app (Phase 5) uses Can sell. Tests: `db-stock`, `ui-stock`.
+- **Phase 5, parts 1–2 = the store ordering app (built 2026-11-30 / 12-01, Moiz approved the pictures, then "lets build it", "yes build it";
+  branch `phase5-app`, NOT on test yet; database sections "Phase 5, part 1" and "part 2" at the end of schema.sql, not run on the test database yet):**
+  - **People at a store** = `store_people` (phone 10 digits, role owner | account | orders; the first person a wholesaler adds is the owner).
+    Wholesaler: `store_people_list` / `store_person_put` / `store_person_remove` / `customer_app_set` (`customers.app` {on, approve, pickup,
+    delivery, day}). Store side (signed in by phone; `_my_phone()` = jwt `phone`): `_store_me` checks the phone is on that store and the app is
+    on; `app_accounts`, `app_catalog` (the store's level prices + breaks, stock tag in / low / out or exact counts per Settings → Stock `stock`
+    {exact, low}), `app_order_send`, `app_orders` (orders-only people see their own), `app_people` / `app_person_put` / `app_person_remove`
+    (store owner only, never another owner). `app_brand` (anon) = name / color / logo for the invite link page.
+  - **App orders = sales with source 'app'**: ordered → held (approved; stock set aside) → ready (picked; short items) → posted (completed at
+    the Counter with sale_save, which now accepts held / ready) · declined (reason) · backorder (trigger `_app_backorder` makes one from the
+    shorts when it's completed). Flags (`_order_flags`): over credit limit, cash on delivery / pays in advance; license problems are worked out
+    in the screens with `licProblems`. Never blocked. `orders_list(tab new|held|ready|back|done)`, `orders_counts`, `order_set(approve |
+    decline | ready | unready | change)`. Order numbers A-1001… (`companies.next_order`). Settings `app` {color, logo} and `stock` are owners only.
+  - **Office screens** (`src/orders.js`): menu **Orders** (badge = new), tabs To approve · Approved · Ready · Backorders · Done, side panel
+    (flags, lines, store note, Approve / Approve anyway / Decline… / Picked · mark ready… / Open or Complete at the Counter / Not ready after
+    all); customer tab **Ordering app** (people, + Invite by text, Change / Remove, turn the app off, approve every order, pick up, delivery +
+    day); Counter tile **App orders to pick up**. The invite TEXT isn't sent yet (piece 4).
+  - **Store app** = `order.html` → `src/ordermain.js` → `src/storeapp.js` + `src/storeapp.css` (own page; vercel.json sends /order to it;
+    invite link `/order?w=<company id>`). Sign in by phone + 6 boxes (db `sendPhoneCode` / `verifyPhoneCode` = Supabase SMS OTP, needs
+    Twilio set up in Supabase Auth → Phone — piece 4). Tabs Home (usual order = what they buy most in the last 10 orders, open orders,
+    owes) · Shop (search by words or barcode, camera scan where the phone supports it, category chips, size buttons, stepper) · Cart
+    (license note, pick up / delivery, totals cigarettes vs the rest, note, Send order) · Account (owes unless orders only, orders, people for
+    the owner, licenses, sign out); order page (steps, short items, Order again, Call). Cart kept per store in localStorage (try/catch).
+    Not yet: invoices / statements / tax reports in the app, license photo upload, Notify me, rewards (piece 3), pay in the app.
+  - Pictures: `VITE_FAKE=1 VITE_FAKE_DEMO=1 VITE_FAKE_USER=moiz@example.com VITE_FAKE_PHONE=8659924410 npx vite` → /order.html (demo adds
+    people and app orders). Fake helpers `_as(who)` / `sendPhoneCode` / `verifyPhoneCode` (code 123456). Tests: `db-app`, `ui-orders`, `ui-storeapp`.

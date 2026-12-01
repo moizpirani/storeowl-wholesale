@@ -1,0 +1,72 @@
+/* The store ordering app. Phone first. The wholesaler's color is --brand; amber is the one main button. */
+:root{--navy:#0F1B2D;--page:#F6F7F9;--line:#E3E6EB;--amber:#F2A900;--teal:#0E8C84;--orange:#C2610C;--red:#C8372D;--muted:#667085;--brand:#1F5B3A}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);font-family:'Public Sans',system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--navy);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+button,input,textarea{font:inherit;color:inherit}
+.sa{max-width:560px;margin:0 auto;min-height:100vh;background:var(--page);padding-bottom:84px}
+.sacenter{display:grid;place-items:center;min-height:80vh}
+.satop{position:sticky;top:0;z-index:5;background:var(--brand);color:#fff;display:flex;align-items:center;gap:10px;padding:calc(12px + env(safe-area-inset-top)) 16px 14px}
+.satop.big{position:static;flex-direction:column;text-align:center;padding:56px 20px 34px;gap:6px}
+.satop.big b{font-size:22px;font-weight:800}.satop.big span{opacity:.85;font-size:14px}
+.satt{flex:1;min-width:0}.satt b{display:block;font-size:17px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.satt span{display:block;font-size:12.5px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.salogo{width:34px;height:34px;flex:none;border-radius:9px;background:#fff;color:var(--brand);display:grid;place-items:center;font-weight:900;font-size:13px}
+.salogo.big{width:62px;height:62px;font-size:24px;border-radius:15px;margin-bottom:6px}
+.saback,.saswitch{width:36px;height:36px;border:0;border-radius:9px;background:rgba(255,255,255,.16);color:#fff;font-size:22px;line-height:1;cursor:pointer}
+.saswitch{font-size:15px}
+.sabody{padding:14px}
+.sacard{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px}
+.sacard > b{display:block;font-size:15px;margin-bottom:4px}
+.salist{padding:2px 14px}
+.sm{font-size:13px;color:var(--muted);margin:4px 0}
+.sanote{font-size:13px;color:var(--muted);text-align:center;margin:14px 6px}
+.sabtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:46px;padding:10px 16px;border:1px solid #C9CED6;background:#fff;border-radius:11px;font-weight:700;font-size:15px;cursor:pointer;text-decoration:none;color:var(--navy)}
+.sabtn.amber{background:var(--amber);border-color:var(--amber)}
+.sabtn.big{display:flex;width:100%;min-height:54px;font-size:16.5px;margin-top:4px}
+.sabtn.sm{min-height:38px;padding:6px 16px;font-size:14px;margin-top:6px}
+.sabtn:disabled{opacity:.55}
+.sarow2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.safld{display:block;margin:6px 0 4px}.safld span{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-bottom:6px}
+.safld input,.safld textarea{width:100%;border:1px solid #C9CED6;border-radius:11px;padding:13px 14px;font-size:17px;background:#fff}
+.sacode{display:flex;gap:8px;justify-content:center;margin:14px 0 6px}
+.sacode input{width:46px;height:56px;text-align:center;font-size:24px;font-weight:800;border:1.5px solid #C9CED6;border-radius:11px}
+.sabad,.sabadtx{color:var(--red);font-size:14px;margin:6px 0 0}.sabadtx{color:var(--orange);font-weight:700}
+.sahd{display:flex;justify-content:space-between;align-items:center}
+.salink{border:0;background:none;color:var(--teal);font-weight:700;font-size:14px;cursor:pointer;padding:6px 0}.salink.bad{color:var(--red);display:block;margin:6px 0}
+.sarowbtn{display:flex;width:100%;align-items:center;gap:12px;border:0;border-bottom:1px solid var(--line);background:none;padding:12px 0;text-align:left;cursor:pointer}
+.sarowbtn:last-child{border-bottom:0}
+.saitem{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.saitem:last-child{border-bottom:0}
+.sanm{flex:1;min-width:0}.sanm b{display:block;font-size:14.5px;line-height:1.25}.sanm small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.sapic{width:48px;height:48px;border-radius:9px;background:#EEF1F5;flex:none;object-fit:cover}
+.sapr{text-align:right;white-space:nowrap}.sapr b{display:block;font-size:15px}
+.sabrk{display:block;color:var(--muted);font-size:11.5px}
+.satag{display:inline-block;margin-top:5px;font-size:11.5px;font-weight:700;padding:2px 7px;border-radius:6px;white-space:nowrap}
+.satag.ok{background:#E3F4F2;color:var(--teal)}.satag.need{background:#FDEBD8;color:var(--orange)}.satag.grey{background:#F1F2F4;color:var(--muted)}
+.sastep{display:inline-flex;align-items:center;border:1px solid #C9CED6;border-radius:10px;overflow:hidden;margin-top:6px;background:#fff}
+.sastep button{width:38px;height:38px;border:0;background:none;font-size:20px;font-weight:800;cursor:pointer}
+.sastep input{width:46px;height:38px;border:0;border-left:1px solid var(--line);border-right:1px solid var(--line);text-align:center;font-weight:800;font-size:16px}
+.sasizes{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.sasizes button{border:1px solid var(--line);background:#fff;border-radius:7px;padding:4px 8px;font-size:12px;font-weight:600}
+.sasizes button.on{border-color:var(--navy)}
+.sasearch{display:flex;gap:8px;margin-bottom:10px}
+.sasearch input{flex:1;border:1px solid var(--line);border-radius:11px;padding:13px 14px;font-size:16px;background:#fff}
+.sascan{width:50px;border:0;border-radius:11px;background:var(--navy);color:#fff;font-size:20px;cursor:pointer}
+.sascanbox video{width:100%;border-radius:10px;background:#000;max-height:260px;object-fit:cover}
+.sachips{display:flex;gap:7px;overflow-x:auto;margin:0 -14px 10px;padding:0 14px 2px}
+.sachips button{flex:none;border:1px solid var(--line);background:#fff;border-radius:20px;padding:8px 13px;font-size:13.5px;font-weight:600;cursor:pointer}
+.sachips button.on{background:var(--navy);border-color:var(--navy);color:#fff}
+.saseg{display:flex;border:1px solid var(--line);border-radius:11px;overflow:hidden;margin:0 0 12px;background:#fff}
+.saseg button{flex:1;border:0;background:none;padding:12px 8px;font-weight:700;font-size:14px;cursor:pointer}.saseg button.on{background:var(--navy);color:#fff}
+.sawarn{background:#FDF1E4;border:1px solid #F3C99A;border-radius:12px;padding:12px;font-size:13.5px;margin:0 0 12px}.sawarn b{color:var(--orange)}
+.satot{display:flex;justify-content:space-between;font-size:14px;padding:5px 0}.satot.big{font-size:17px;font-weight:800;border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+.sabig{font-size:30px;font-weight:800;margin:2px 0}
+.saok{color:var(--teal);font-weight:800}.saarrow{color:var(--muted);font-size:20px}
+.sastep2{display:flex;gap:12px;align-items:flex-start;padding:8px 0}
+.sadot{width:24px;height:24px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;background:#D5D9E0}.sadot.on{background:var(--teal)}
+.sanav{position:fixed;bottom:0;left:0;right:0;max-width:560px;margin:0 auto;height:calc(66px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:#fff;border-top:1px solid var(--line);display:flex;z-index:6}
+.sanav button{flex:1;border:0;background:none;font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;position:relative}
+.sanav button i{display:block;font-style:normal;font-size:20px;margin-bottom:2px}.sanav button.on{color:var(--brand)}
+.sanav em{position:absolute;top:6px;left:50%;margin-left:6px;background:var(--amber);color:var(--navy);font-style:normal;font-size:11px;font-weight:800;border-radius:9px;padding:1px 6px}
+.satoast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(80px + env(safe-area-inset-bottom));background:var(--navy);color:#fff;padding:11px 16px;border-radius:11px;font-size:14px;font-weight:600;z-index:9;max-width:90vw;text-align:center}
+.satoast.bad{background:var(--red)}
+[hidden]{display:none!important}

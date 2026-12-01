@@ -1,4 +1,8 @@
 {
-  "rewrites": [{ "source": "/((?!assets/|api/|favicon|apple-touch).*)", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/order", "destination": "/order.html" },
+    { "source": "/order/(.*)", "destination": "/order.html" },
+    { "source": "/((?!assets/|api/|favicon|apple-touch|order\\.html).*)", "destination": "/index.html" }
+  ],
   "functions": { "api/send.js": { "maxDuration": 60 } }
 }

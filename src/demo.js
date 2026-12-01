@@ -64,6 +64,7 @@ export async function seedDemo(db) {
   // Ordering app: people at two stores, and app orders in each step (pictures only).
   if (db._as && !(import.meta.env && import.meta.env.VITE_FAKE_NOSTOCK)) {
     const all = await db.items(c.id), sz = (nm) => all.find((x) => x.name === nm).sizes.find((y) => y.sells !== false).id;
+    await db.settingsSet(c.id, { app: { color: '#1F5B3A' } });
     await db.storePersonPut(c.id, may.id, { name: 'Raj Patel', phone: '8659924410' });
     await db.storePersonPut(c.id, may.id, { name: 'Priya Patel', phone: '8659924411', role: 'account' });
     await db.storePersonPut(c.id, may.id, { name: 'Dev (night manager)', phone: '8655550192', role: 'orders' });
