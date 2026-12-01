@@ -4,6 +4,7 @@
 // in that wholesaler's name and color. Orders are never blocked: what's missing is shown, and the order still goes.
 import { priceSale, dollars, shortDate, plural, todayIso, licProblems, problemText, saleWarnings, catName, CATEGORIES, upcSame, cleanUpc } from './rules.js';
 import { phone10 } from './db.js';
+import { invModel, invoicePdf, ediFile, ediProblems } from './invoice.js';
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (v) => dollars(+v || 0);
@@ -44,13 +45,15 @@ export function startStoreApp(root, db, opts) {
   }
   async function loadCat() { try { A.cat = await db.appCatalog(A.acc.company_id, A.acc.customer_id); } catch (e) { say(e.message, true); A.cat = { items: [], store: {}, company: {} }; } render(); }
   async function loadOrders() { try { A.orders = await db.appOrders(A.acc.company_id, A.acc.customer_id); } catch (e) { A.orders = []; } render(); }
-  const saveCart = () => store.set('so.cart.' + A.acc.customer_id, A.cart);
+  // The cart being worked on: the normal cart, or — when changing or adding to an order — that order's own list.
+  const C = () => A.edit || A.cart;
+  const saveCart = () => { if (!A.edit) store.set('so.cart.' + A.acc.customer_id, A.cart); };
   function say(m, bad) { A.msg = m; A.bad = !!bad; clearTimeout(say.t); say.t = setTimeout(() => { A.msg = ''; render(); }, 4000); }
 
   // Items in the shape the shared price rule wants: one price (this store's) at "level 1".
   const priceItems = () => (A.cat ? A.cat.items : []).map((it) => ({ id: it.id, name: it.name, category: it.category, unit: it.unit, break_group: it.break_group, photo_url: it.photo_url,
     sizes: it.sizes.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc, upcs: z.upcs, prices: { 1: z.price }, breaks: z.breaks })) }));
-  const cartLines = () => Object.keys(A.cart.lines).filter((k) => A.cart.lines[k] > 0).map((k) => ({ size_id: k, ordered: A.cart.lines[k], shipped: A.cart.lines[k] }));
+  const cartLines = () => Object.keys(C().lines).filter((k) => C().lines[k] > 0).map((k) => ({ size_id: k, ordered: C().lines[k], shipped: C().lines[k] }));
   const priced = () => priceSale(cartLines(), priceItems(), 1);
   const cartCount = () => cartLines().length;
   const sizeOf = (sid) => { for (const it of (A.cat ? A.cat.items : [])) for (const z of it.sizes) if (z.id === sid) return { it, z }; return null; };
@@ -103,9 +106,12 @@ export function startStoreApp(root, db, opts) {
     else if (A.view && A.view.order) { const o = (A.orders || []).find((x) => x.id === A.view.order); title = o ? 'Order A-' + o.order_no : 'Order'; sub = ''; body = o ? orderHtml(o) : ''; }
     else if (A.view === 'people') { title = 'People at this store'; sub = ''; body = peopleHtml(); }
     else if (A.view === 'orders') { title = 'Your orders'; sub = ''; body = ordersHtml(); }
+    else if (A.view && A.view.inv) { title = 'Invoice ' + (A.inv && A.inv.sale ? A.inv.sale.number : ''); sub = ''; body = invHtml(); }
+    else if (A.view === 'invoices') { title = 'Invoices'; sub = ''; body = invListHtml(); }
     else if (A.tab === 'home') body = homeHtml();
     else if (A.tab === 'shop') { title = 'Shop'; body = shopHtml(); }
-    else if (A.tab === 'cart') { title = 'Your cart' + (n ? ' · ' + n + ' ' + plural('item', n) : ''); sub = ''; body = cartHtml(); }
+    else if (A.tab === 'cart') { title = A.edit ? (A.edit.mode === 'add' ? 'Adding to A-' : 'Changing A-') + A.edit.no : 'Your cart' + (n ? ' · ' + n + ' ' + plural('item', n) : ''); sub = ''; body = cartHtml(); }
+
     else { title = 'Account'; sub = a.name; body = acctHtml(); }
     const back = A.view || A.pick ? '<button class="saback" id="sa-back" aria-label="Back" data-guide="app-back">‹</button>' : logo();
     const sw = A.accts.length > 1 && !A.view && !A.pick ? '<button class="saswitch" id="sa-switch" data-guide="app-switch-wholesaler">▾</button>' : '';
@@ -133,7 +139,7 @@ export function startStoreApp(root, db, opts) {
       (canSeeAccount() && A.cat.owes != null ? '<div class="sacard"><span class="sm">You owe</span> <b>' + $(A.cat.owes) + '</b></div>' : '');
   }
   function orderRow(o) {
-    const st = STATUS[o.status] || [o.status, 'grey'];
+    const st = o.status === 'ready' && o.how === 'delivery' ? ['Out for delivery', 'ok'] : STATUS[o.status] || [o.status, 'grey'];
     return '<button class="sarowbtn" data-order="' + o.id + '" data-guide="app-order-open"><span class="sanm"><b>Order A-' + o.order_no + (o.status === 'backorder' ? ' · backorder' : '') + '</b><small>' + esc(shortDate(o.created_at.slice(0, 10))) + ' · ' + o.lines.length + ' ' + plural('item', o.lines.length) + ' · ' + $(o.total) + '</small></span>' +
       '<span class="satag ' + st[1] + '">' + esc(st[0] + (o.status === 'posted' && o.number ? o.number : '')) + '</span></button>';
   }
@@ -147,19 +153,24 @@ export function startStoreApp(root, db, opts) {
   // ----- Shop -----
   function shopHtml() {
     const S = A.shop, cats = CATEGORIES.filter(([k]) => A.cat.items.some((it) => it.category === k));
-    return '<div class="sasearch"><input id="sa-q" type="search" placeholder="Search items or barcodes" value="' + esc(S.q) + '" data-guide="app-shop-search">' +
+    return editBar() + '<div class="sasearch"><input id="sa-q" type="search" placeholder="Search items or barcodes" value="' + esc(S.q) + '" data-guide="app-shop-search">' +
       '<button class="sascan" id="sa-scan" aria-label="Scan a barcode" data-guide="app-shop-scan">▥</button></div>' +
       (A.scan ? scanHtml() : '') +
       '<div class="sachips">' + [['all', 'All']].concat(cats).map(([k, t]) => '<button class="' + (S.cat === k ? 'on' : '') + '" data-cat="' + k + '" data-guide="app-shop-category">' + esc(t) + '</button>').join('') + '</div>' +
       '<div class="sacard salist" id="sa-items">' + A.cat.items.map(itemHtml).join('') + '</div><p class="sanote" id="sa-none" hidden>Nothing matches. Try fewer words.</p>';
   }
+  function editBar() {
+    if (!A.edit) return '';
+    return '<div class="saedit"><span><b>' + (A.edit.mode === 'add' ? 'Adding to order A-' : 'Changing order A-') + A.edit.no + '</b><small>' +
+      (A.edit.mode === 'add' ? 'New items go on the same order' : 'Change anything, then save') + '</small></span><button class="salink" id="sa-editx" data-guide="app-edit-stop">Stop</button></div>';
+  }
   function itemHtml(it) {
-    const z = it.sizes[0], qn = A.cart.lines[z.id] || 0;
+    const z = it.sizes[0], qn = C().lines[z.id] || 0;
     const tag = it.stock != null ? (it.tag === 'out' ? '<span class="satag grey">Out</span>' : '<span class="satag ' + (it.tag === 'low' ? 'need' : 'ok') + '">' + it.stock + ' left</span>')
       : '<span class="satag ' + ({ in: 'ok', low: 'need', out: 'grey' }[it.tag]) + '">' + ({ in: 'In stock', low: 'Low', out: 'Out' }[it.tag]) + '</span>';
     const brk = (z.breaks || []).length ? '<small class="sabrk">' + z.breaks.map((b) => b.min + '+ ' + $(z.price - b.off)).join(' · ') + '</small>' : '';
     const words = (it.name + ' ' + it.sizes.map((y) => y.upc + ' ' + (y.upcs || []).join(' ')).join(' ') + ' ' + it.single).toLowerCase();
-    const sizes = it.sizes.length > 1 ? '<span class="sasizes">' + it.sizes.map((y) => '<button class="' + ((A.cart.lines[y.id] || 0) || y === z ? 'on' : '') + '" data-size="' + y.id + '" data-guide="app-shop-size">' + esc(y.name) + ' ' + $(y.price) + '</button>').join('') + '</span>' : '';
+    const sizes = it.sizes.length > 1 ? '<span class="sasizes">' + it.sizes.map((y) => '<button class="' + ((C().lines[y.id] || 0) || y === z ? 'on' : '') + '" data-size="' + y.id + '" data-guide="app-shop-size">' + esc(y.name) + ' ' + $(y.price) + '</button>').join('') + '</span>' : '';
     return '<div class="saitem" data-s="' + esc(words) + '" data-c="' + esc(it.category) + '">' +
       (it.photo_url ? '<img class="sapic" src="' + esc(it.photo_url) + '" alt="">' : '<span class="sapic"></span>') +
       '<span class="sanm"><b>' + esc(it.name) + '</b><small>' + esc(z.name) + ' · ' + z.n + ' ' + esc(plural(it.unit || 'each', z.n)) + '</small>' + tag + sizes + '</span>' +
@@ -173,11 +184,12 @@ export function startStoreApp(root, db, opts) {
 
   // ----- Cart -----
   function cartHtml() {
-    const pr = priced(), ap = A.cat.store.app || {};
+    const pr = priced(), ap = A.cat.store.app || {}, ed = A.edit;
+    if (!pr.lines.length && ed) return editBar() + '<div class="sacard"><b>' + (ed.mode === 'add' ? 'Nothing to add yet' : 'Nothing on this order') + '</b><p class="sm">' + (ed.mode === 'add' ? 'Find items in Shop to add.' : 'To take everything off, cancel the order instead.') + '</p><button class="sabtn amber big" data-tab="shop" data-guide="app-cart-shop">Shop</button></div>';
     if (!pr.lines.length) return '<div class="sacard"><b>Your cart is empty</b><p class="sm">Find items in Shop.</p><button class="sabtn amber big" data-tab="shop" data-guide="app-cart-shop">Shop</button></div>';
     // Pick up is always offered (Moiz, Nov 30); delivery only when the wholesaler turns it on for this store.
     const hows = [['pickup', 'Pick up'], ap.delivery ? ['delivery', 'Delivery' + (ap.day ? ' · ' + ap.day : '')] : null].filter(Boolean);
-    if (!hows.some((h) => h[0] === A.cart.how)) A.cart.how = (hows[0] || ['pickup'])[0];
+    if (!hows.some((h) => h[0] === C().how)) C().how = (hows[0] || ['pickup'])[0];
     const cats = Array.from(new Set(pr.lines.map((l) => l.category)));
     const st = { lic_need: A.cat.company.lic_need, remind_days: A.cat.company.remind_days };
     const warn = Array.from(new Set(cats.flatMap((c) => saleWarnings(A.cat.store, c, st, todayIso(), A.cat.company.home).map((p) => problemText(p)))));
@@ -185,14 +197,14 @@ export function startStoreApp(root, db, opts) {
     const sum = (L) => L.reduce((t, l) => t + (l.total || 0), 0);
     const lines = pr.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' · ' + $(l.unit_price) + (l.off ? ' (' + $(l.off) + ' off each)' : '') + '</small></span>' +
       '<span class="sapr"><b>' + $(l.total) + '</b>' + stepper(l.size_id, l.shipped) + '</span></div>').join('');
-    return (warn.length ? '<div class="sawarn"><b>' + esc(warn.join(' · ')) + '.</b> Your order still goes. Send the new one to ' + esc(A.acc.company) + '.</div>' : '') +
-      (hows.length > 1 ? '<div class="saseg">' + hows.map(([k, t]) => '<button class="' + (A.cart.how === k ? 'on' : '') + '" data-how="' + k + '" data-guide="app-cart-how">' + esc(t) + '</button>').join('') + '</div>' : '') +
+    return editBar() + (warn.length ? '<div class="sawarn"><b>' + esc(warn.join(' · ')) + '.</b> Your order still goes. Send the new one to ' + esc(A.acc.company) + '.</div>' : '') +
+      (hows.length > 1 && !(ed && ed.mode === 'add') ? '<div class="saseg">' + hows.map(([k, t]) => '<button class="' + (C().how === k ? 'on' : '') + '" data-how="' + k + '" data-guide="app-cart-how">' + esc(t) + '</button>').join('') + '</div>' : '') +
       '<div class="sacard salist">' + lines + '</div>' +
       '<div class="sacard">' + (cig.length ? '<div class="satot"><span>Cigarettes · ' + cig.length + '</span><b>' + $(sum(cig)) + '</b></div>' : '') +
         (other.length ? '<div class="satot"><span>' + (cig.length ? 'Everything else' : 'Items') + ' · ' + other.length + '</span><b>' + $(sum(other)) + '</b></div>' : '') +
-        '<div class="satot big"><span>Total</span><b>' + $(pr.total) + '</b></div><p class="sm">Prices include tobacco taxes your wholesaler charges</p></div>' +
-      '<div class="sacard"><label class="safld"><span>Note to ' + esc(A.acc.company) + ' (if you need one)</span><textarea id="sa-note" rows="2" data-guide="app-cart-note">' + esc(A.cart.note) + '</textarea></label></div>' +
-      '<button class="sabtn amber big" id="sa-send" data-guide="app-cart-send"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Sending…' : 'Send order · ' + $(pr.total)) + '</button>';
+        '<div class="satot big"><span>' + (ed && ed.mode === 'add' ? 'Adding' : 'Total') + '</span><b>' + $(pr.total) + '</b></div><p class="sm">Prices include tobacco taxes your wholesaler charges</p></div>' +
+      (ed && ed.mode === 'add' ? '' : '<div class="sacard"><label class="safld"><span>Note to ' + esc(A.acc.company) + ' (if you need one)</span><textarea id="sa-note" rows="2" data-guide="app-cart-note">' + esc(C().note) + '</textarea></label></div>') +
+      '<button class="sabtn amber big" id="sa-send" data-guide="app-cart-send"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Saving…' : ed ? (ed.mode === 'add' ? 'Add to order A-' + ed.no : 'Save changes · ' + $(pr.total)) : 'Send order · ' + $(pr.total)) + '</button>';
   }
 
   // ----- an order -----
@@ -202,15 +214,25 @@ export function startStoreApp(root, db, opts) {
     const pick = o.how === 'delivery' ? 'Out for delivery' : 'Ready to pick up';
     const steps = o.status === 'declined' ? '<div class="sawarn"><b>Declined.</b> ' + esc(o.decline_why) + '</div>'
       : step(true, 'Sent', w(o.created_at)) + step(!!o.approved_at, 'Approved by ' + esc(A.acc.company), w(o.approved_at)) +
-        step(['ready', 'posted'].includes(o.status) || !!o.ready_at, pick, o.ready_at ? w(o.ready_at) : 'You’ll see it here') + step(o.status === 'posted', o.how === 'delivery' ? 'Delivered · invoice in your account' : 'Picked up · invoice in your account', o.number ? 'Invoice ' + o.number : '');
+        step(['ready', 'posted'].includes(o.status) || !!o.ready_at, pick, o.ready_at ? w(o.ready_at) : 'You’ll see it here') + step(o.status === 'posted', o.how === 'delivery' ? 'Delivered · invoice in your account' : 'Picked up · invoice in your account', o.number ? 'Invoice ' + o.number : '') +
+        (o.status === 'posted' && o.number && canSeeAccount() ? '<button class="sabtn sm" data-oinv="' + o.id + '" data-guide="app-order-invoice">Open invoice ' + o.number + '</button>' : '');
     const short = o.lines.filter((l) => +l.shipped < +l.ordered);
-    return '<div class="sacard">' + steps + '</div>' +
+    const addN = {}; (o.added || []).forEach((x) => { addN[x.size_id] = (addN[x.size_id] || 0) + +x.qty; });
+    const noAdd = o.status === 'ready' && A.cat.company.no_adds;
+    let acts = '';
+    if (o.status === 'ordered') acts = '<div class="sarow2"><button class="sabtn" id="sa-ocancel" data-oid="' + o.id + '" data-guide="app-order-cancel">' + (A.ocx === o.id ? 'Tap again to cancel' : 'Cancel order') + '</button>' +
+      '<button class="sabtn amber" id="sa-oedit" data-oid="' + o.id + '" data-guide="app-order-change">Change order</button></div>';
+    else if (['held', 'ready'].includes(o.status)) acts = noAdd ? '<p class="sanote">Your order is ready. Add anything at pickup, or send a new order.</p>'
+      : '<button class="sabtn amber big" id="sa-oadd" data-oid="' + o.id + '" data-guide="app-order-add">Add items</button>' + (o.status === 'ready' ? '<p class="sanote">Adding items sends the order back to be picked.</p>' : '');
+    return (o.changed_at ? '<div class="sawarn"><b>' + esc(A.acc.company) + ' changed this order</b> · ' + w(o.changed_at) + '. What you’ll get is below.</div>' : '') +
+      '<div class="sacard">' + steps + '</div>' + acts +
       (short.length && o.status !== 'backorder' ? '<div class="sacard"><b>' + short.length + ' ' + plural('item', short.length) + ' short</b>' + short.map((l) => '<p class="sm">' + esc(l.name) + ' · you asked for ' + l.ordered + ', ' + l.shipped + ' coming now' + (o.status === 'posted' ? ', the rest on a backorder' : '') + '</p>').join('') + '</div>' : '') +
-      '<div class="sacard salist">' + o.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' × ' + l.ordered + '</small></span><span class="sapr"><b>' + $(l.total) + '</b></span></div>').join('') +
+      '<div class="sacard salist">' + o.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' × ' + l.ordered +
+        (+l.shipped < +l.ordered && ['ready', 'posted'].includes(o.status) ? ' · ' + l.shipped + ' coming' : '') + (addN[l.size_id] ? ' · <span class="saadd">' + addN[l.size_id] + ' added after approval</span>' : '') + '</small></span><span class="sapr"><b>' + $(l.total) + '</b></span></div>').join('') +
       '<div class="satot big"><span>Total</span><b>' + $(o.total) + '</b></div></div>' +
       (o.note ? '<div class="sacard"><span class="sm">Your note</span><p>' + esc(o.note) + '</p></div>' : '') +
       '<div class="sarow2">' + (A.cat.company.phone ? '<a class="sabtn" href="tel:' + esc(cleanUpc(A.cat.company.phone)) + '" data-guide="app-order-call">Call ' + esc(A.acc.company) + '</a>' : '') +
-      '<button class="sabtn amber" data-again="' + o.id + '" data-guide="app-order-again">Order again</button></div>';
+      '<button class="sabtn' + (acts ? '' : ' amber') + '" data-again="' + o.id + '" data-guide="app-order-again">Order again</button></div>';
   }
   function ordersHtml() { return '<div class="sacard salist">' + ((A.orders || []).length ? A.orders.map(orderRow).join('') : '<p class="sm">No orders yet.</p>') + '</div>'; }
 
@@ -222,9 +244,29 @@ export function startStoreApp(root, db, opts) {
       '<div class="sacard salist">' + row('sa-orders', 'Your orders', (A.orders || []).length + ' in the last 60 days' + (a.role === 'orders' ? ' · the ones you sent' : ''), 'app-account-orders') +
         (a.role === 'owner' ? row('sa-people', 'People at this store', 'Who can order', 'app-account-people') : '') +
         '<div class="saitem"><span class="sanm"><b>Licenses</b><small>' + (lp.length ? '<span class="sabadtx">' + esc(lp.map((p) => problemText(p)).join(' · ')) + '</span> · send a photo of the new one to ' + esc(a.company) : 'All on file') + '</small></span></div>' +
-        '<div class="saitem"><span class="sanm"><b>Invoices, statements and tax reports</b><small>Coming soon in the app</small></span></div></div>' +
+        (canSeeAccount() ? row('sa-invs', 'Invoices', 'Every invoice and credit · open or paid', 'app-account-invoices') : '') +
+        '<div class="saitem"><span class="sanm"><b>Statements and tax reports</b><small>Coming soon in the app</small></span></div></div>' +
       '<div class="sacard"><p class="sm">Signed in as ' + esc(a.name) + ' · ' + esc(a.role === 'owner' ? 'store owner' : a.role === 'account' ? 'orders and account' : 'orders only') + '</p>' +
       '<button class="sabtn big" id="sa-out" data-guide="app-signout">Sign out</button></div>';
+  }
+  function invListHtml() {
+    if (!A.invs) { db.appInvoices(A.acc.company_id, A.acc.customer_id).then((l) => { A.invs = l; render(); }).catch((e) => { say(e.message, true); A.view = null; render(); }); return '<p class="sm">Loading…</p>'; }
+    if (!A.invs.length) return '<div class="sacard"><p class="sm">No invoices yet.</p></div>';
+    const open = A.invs.reduce((t, x) => t + (+x.open || 0), 0);
+    return '<div class="sacard"><span class="sm">Open</span> <b>' + $(open) + '</b></div><div class="sacard salist">' + A.invs.map((x) => {
+      const cr = x.kind === 'credit', tag = x.status === 'void' ? ['Void', 'grey'] : cr ? ['Credit', 'ok'] : +x.open > 0.004 ? (x.late > 0 ? ['Past due · ' + $(x.open), 'need'] : ['Open · ' + $(x.open), 'grey']) : ['Paid', 'ok'];
+      return '<button class="sarowbtn" data-inv="' + x.id + '" data-guide="app-invoice-open"><span class="sanm"><b>' + (cr ? 'Credit memo ' : 'Invoice ') + esc(x.number) + '</b><small>' + esc(shortDate(x.date, true)) + ' · ' + $(x.total) +
+        (x.order_no ? ' · order A-' + x.order_no : '') + '</small></span><span class="satag ' + tag[1] + '">' + esc(tag[0]) + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function invHtml() {
+    const d = A.inv;
+    if (!d) return '<p class="sm">Loading…</p>';
+    const s = d.sale, cr = s.kind === 'credit';
+    return '<div class="sacard"><span class="sm">' + (cr ? 'Credit memo ' : 'Invoice ') + esc(s.number) + ' · ' + esc(shortDate(s.invoice_date, true)) + (s.status === 'void' ? ' · void' : '') + '</span><div class="sabig">' + $(s.total) + '</div></div>' +
+      '<div class="sacard salist">' + s.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size || '') + ' × ' + Math.abs(+l.shipped || 0) + (+l.shipped < +l.ordered ? ' (' + l.ordered + ' ordered)' : '') + '</small></span><span class="sapr"><b>' + $(l.total) + '</b></span></div>').join('') + '</div>' +
+      '<div class="sarow2"><button class="sabtn" id="sa-iedi" data-guide="app-invoice-edi">EDI file</button><button class="sabtn amber" id="sa-ipdf" data-guide="app-invoice-pdf">Download PDF</button></div>' +
+      '<p class="sanote">The EDI file loads this invoice into your store’s back office.</p>';
   }
   function peopleHtml() {
     if (!A.ppl) { db.appPeople(A.acc.company_id, A.acc.customer_id).then((l) => { A.ppl = l; render(); }).catch((e) => { say(e.message, true); A.view = null; render(); }); return '<p class="sm">Loading…</p>'; }
@@ -242,7 +284,7 @@ export function startStoreApp(root, db, opts) {
   }
 
   // ---------- actions ----------
-  function setQty(sid, v) { v = Math.max(0, Math.min(9999, Math.floor(+v || 0))); if (v) A.cart.lines[sid] = v; else delete A.cart.lines[sid]; saveCart(); }
+  function setQty(sid, v) { v = Math.max(0, Math.min(9999, Math.floor(+v || 0))); if (v) C().lines[sid] = v; else delete C().lines[sid]; saveCart(); }
   function bind() {
     const g = (s, fn) => { const e = q(s); if (e) e.onclick = fn; };
     if (A.phase === 'signin') return bindSignin();
@@ -255,27 +297,48 @@ export function startStoreApp(root, db, opts) {
     $$('[data-order]').forEach((b) => { b.onclick = () => { A.view = { order: b.dataset.order }; render(); window.scrollTo(0, 0); }; });
     g('#sa-all', () => { A.view = 'orders'; render(); });
     g('#sa-orders', () => { A.view = 'orders'; loadOrders(); render(); });
+    g('#sa-invs', () => { A.view = 'invoices'; A.invs = null; render(); });
+    $$('[data-inv]').forEach((b) => { b.onclick = () => openInv(b.dataset.inv); });
+    $$('[data-oinv]').forEach((b) => { b.onclick = () => openInv(b.dataset.oinv); });
+    g('#sa-ipdf', () => { if (!A.inv) return; const M = invModel({ sale: A.inv.sale, co: A.inv.company, cust: A.inv.customer, today: todayIso() }); download((A.inv.sale.kind === 'credit' ? 'Credit ' : 'Invoice ') + A.inv.sale.number + '.pdf', invoicePdf(M), 'application/pdf'); });
+    g('#sa-iedi', () => { if (!A.inv) return; const bad = ediProblems(A.inv.sale, A.inv.customer).find((p) => !p.soft); if (bad) { say(bad.t, true); return; }
+      download('LOC ' + (A.inv.customer.acct_no || A.inv.customer.store_no || '') + ' ' + A.inv.sale.number + '.txt', ediFile(A.inv.sale, A.inv.customer), 'text/plain'); });
+    g('#sa-oedit', () => { const o = A.orders.find((x) => x.id === q('#sa-oedit').dataset.oid); const L = {}; o.lines.forEach((l) => { L[l.size_id] = +l.ordered; });
+      A.edit = { mode: 'edit', id: o.id, no: o.order_no, lines: L, how: o.how, note: o.note }; A.view = null; A.tab = 'cart'; render(); });
+    g('#sa-oadd', () => { const o = A.orders.find((x) => x.id === q('#sa-oadd').dataset.oid); A.edit = { mode: 'add', id: o.id, no: o.order_no, lines: {}, how: o.how, note: '' }; A.view = null; A.tab = 'shop'; render(); });
+    g('#sa-ocancel', async () => {
+      const id = q('#sa-ocancel').dataset.oid; if (A.ocx !== id) { A.ocx = id; render(); return; }
+      try { const o = await db.appOrderCancel(A.acc.company_id, A.acc.customer_id, id); A.ocx = null; await loadOrders(); say('Order A-' + o.order_no + ' cancelled'); render(); } catch (e) { A.ocx = null; say(e.message, true); render(); }
+    });
+    g('#sa-editx', () => { A.edit = null; A.tab = 'home'; render(); });
     g('#sa-people', () => { A.view = 'people'; A.ppl = null; A.pe = null; render(); });
-    const addUsual = (see) => { usualOrder().forEach((u) => { if (!A.cart.lines[u.size_id]) A.cart.lines[u.size_id] = u.qty; }); saveCart(); A.tab = 'cart'; say(see ? 'Your usual order is in the cart. Change anything, then send it.' : '✓ Added to your cart'); render(); };
+    const addUsual = (see) => { usualOrder().forEach((u) => { if (!C().lines[u.size_id]) C().lines[u.size_id] = u.qty; }); saveCart(); A.tab = 'cart'; say(see ? 'Your usual order is in the cart. Change anything, then send it.' : '✓ Added to your cart'); render(); };
     g('#sa-usual', () => addUsual(false));
     g('#sa-usual-see', () => addUsual(true));
-    $$('[data-again]').forEach((b) => { b.onclick = () => { const o = A.orders.find((x) => x.id === b.dataset.again); o.lines.forEach((l) => { if (sizeOf(l.size_id)) A.cart.lines[l.size_id] = (A.cart.lines[l.size_id] || 0) + +l.ordered; }); saveCart(); A.view = null; A.tab = 'cart'; say('✓ Added to your cart'); render(); }; });
+    $$('[data-again]').forEach((b) => { b.onclick = () => { const o = A.orders.find((x) => x.id === b.dataset.again); o.lines.forEach((l) => { if (sizeOf(l.size_id)) C().lines[l.size_id] = (C().lines[l.size_id] || 0) + +l.ordered; }); saveCart(); A.view = null; A.tab = 'cart'; say('✓ Added to your cart'); render(); }; });
     // shop
     const sq = q('#sa-q'); if (sq) { sq.oninput = () => { A.shop.q = sq.value; filter(); }; filter(); }
     $$('[data-cat]').forEach((b) => { b.onclick = () => { A.shop.cat = b.dataset.cat; render(); }; });
     $$('[data-add]').forEach((b) => { b.onclick = () => { setQty(b.dataset.add, 1); render(); }; });
-    $$('[data-size]').forEach((b) => { b.onclick = () => { if (!A.cart.lines[b.dataset.size]) setQty(b.dataset.size, 1); render(); }; });
-    $$('[data-inc]').forEach((b) => { b.onclick = () => { setQty(b.dataset.inc, (A.cart.lines[b.dataset.inc] || 0) + 1); render(); }; });
-    $$('[data-dec]').forEach((b) => { b.onclick = () => { setQty(b.dataset.dec, (A.cart.lines[b.dataset.dec] || 0) - 1); render(); }; });
+    $$('[data-size]').forEach((b) => { b.onclick = () => { if (!C().lines[b.dataset.size]) setQty(b.dataset.size, 1); render(); }; });
+    $$('[data-inc]').forEach((b) => { b.onclick = () => { setQty(b.dataset.inc, (C().lines[b.dataset.inc] || 0) + 1); render(); }; });
+    $$('[data-dec]').forEach((b) => { b.onclick = () => { setQty(b.dataset.dec, (C().lines[b.dataset.dec] || 0) - 1); render(); }; });
     $$('[data-qty]').forEach((i) => { i.onchange = () => { setQty(i.dataset.qty, i.value); render(); }; i.onfocus = () => i.select(); });
     g('#sa-scan', startScan); g('#sa-scanx', () => { stopScan(); render(); });
     // cart
-    $$('[data-how]').forEach((b) => { b.onclick = () => { A.cart.how = b.dataset.how; saveCart(); render(); }; });
-    const nt = q('#sa-note'); if (nt) nt.oninput = () => { A.cart.note = nt.value; saveCart(); };
+    $$('[data-how]').forEach((b) => { b.onclick = () => { C().how = b.dataset.how; saveCart(); render(); }; });
+    const nt = q('#sa-note'); if (nt) nt.oninput = () => { C().note = nt.value; saveCart(); };
     g('#sa-send', async () => {
       if (A.busy) return; A.busy = true; render();
       try {
-        const o = await db.appOrderSend(A.acc.company_id, A.acc.customer_id, { lines: cartLines().map((l) => ({ size_id: l.size_id, qty: l.ordered })), how: A.cart.how || 'pickup', note: A.cart.note });
+        if (A.edit) {
+          const ed = A.edit, ls = cartLines().map((l) => ({ size_id: l.size_id, qty: l.ordered }));
+          const o = ed.mode === 'add' ? await db.appOrderAdd(A.acc.company_id, A.acc.customer_id, ed.id, { lines: ls })
+            : await db.appOrderEdit(A.acc.company_id, A.acc.customer_id, ed.id, { lines: ls, how: ed.how, note: ed.note });
+          A.edit = null; A.busy = false; await loadOrders(); A.view = { order: o.id };
+          say(ed.mode === 'add' ? '✓ Added to order A-' + o.order_no + (o.status === 'ordered' ? ' · it goes back to ' + A.acc.company + ' to approve' : '') : '✓ Order A-' + o.order_no + ' changed'); render(); return;
+        }
+        const o = await db.appOrderSend(A.acc.company_id, A.acc.customer_id, { lines: cartLines().map((l) => ({ size_id: l.size_id, qty: l.ordered })), how: C().how || 'pickup', note: C().note });
         A.cart = { lines: {}, how: A.cart.how, note: '' }; saveCart(); A.busy = false;
         await loadOrders(); A.view = { order: o.id }; say('✓ Order A-' + o.order_no + ' sent to ' + A.acc.company); render();
       } catch (e) { A.busy = false; say(e.message, true); render(); }
@@ -291,6 +354,14 @@ export function startStoreApp(root, db, opts) {
       g('#pe-save', async () => { try { A.ppl = await db.appPersonPut(A.acc.company_id, A.acc.customer_id, P()); say(A.pe.id ? '✓ Saved' : '✓ ' + A.pe.name + ' can order now'); A.pe = null; render(); } catch (e) { err(e.message); } });
       g('#pe-rm', async () => { if (!A.pe.rm) { A.pe.rm = true; render(); return; } try { A.ppl = await db.appPersonRemove(A.acc.company_id, A.acc.customer_id, A.pe.id); say(A.pe.name0 + ' can’t order any more'); A.pe = null; render(); } catch (e) { err(e.message); } });
     }
+  }
+  async function openInv(id) {
+    A.view = { inv: id }; A.inv = null; render();
+    try { A.inv = await db.appInvoice(A.acc.company_id, A.acc.customer_id, id); } catch (e) { say(e.message, true); A.view = 'invoices'; }
+    render(); window.scrollTo(0, 0);
+  }
+  function download(name, data, type) {
+    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); } catch (e) { /* not on this phone */ }
   }
   function filter() {
     const t = (A.shop.q || '').trim().toLowerCase(), words = t.split(/\s+/).filter(Boolean), digits = cleanUpc(t);
@@ -324,7 +395,7 @@ export function startStoreApp(root, db, opts) {
     const d = cleanUpc(code);
     for (const it of A.cat.items) for (const z of it.sizes) {
       if ([z.upc].concat(z.upcs || []).some((u) => u && upcSame(u, d)) || (it.single && upcSame(it.single, d))) {
-        setQty(it.sizes[0].id, (A.cart.lines[it.sizes[0].id] || 0) + 1); say('✓ ' + it.name + ' added'); A.shop.q = ''; render(); return;
+        setQty(it.sizes[0].id, (C().lines[it.sizes[0].id] || 0) + 1); say('✓ ' + it.name + ' added'); A.shop.q = ''; render(); return;
       }
     }
     A.shop.q = d; say('Not in ' + A.acc.company + '’s list', true); render();

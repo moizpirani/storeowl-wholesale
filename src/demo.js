@@ -70,6 +70,7 @@ export async function seedDemo(db) {
     await db.storePersonPut(c.id, may.id, { name: 'Dev (night manager)', phone: '8655550192', role: 'orders' });
     await db.customerAppSet(c.id, may.id, { delivery: true, day: 'Monday' });
     await db.storePersonPut(c.id, pow.id, { name: 'Sam Lee', phone: '8655550307' });
+    await db.customerAppSet(c.id, pow.id, { delivery: true, day: 'Tuesday' });
     await db.storePersonPut(c.id, halls.id, { name: 'Ana Ruiz', phone: '8655550143' });
     const me0 = 'moiz@example.com';
     const send = async (ph, cust, lines, how, note) => { db._as({ phone: ph }); const o = await db.appOrderSend(c.id, cust, { lines, how, note }); db._as(me0); return o; };
@@ -81,6 +82,14 @@ export async function seedDemo(db) {
     const o4 = await send('8655550307', pow.id, [{ size_id: sz('Marlboro Red Box'), qty: 5 }], 'delivery', '');
     await db.orderSet(c.id, o4.id, 'approve', {});
     await db.orderSet(c.id, o4.id, 'ready', { lines: [{ size_id: sz('Marlboro Red Box'), shipped: 3 }] });
+    // Raj's earlier order: approved, then he added items; and one finished with an invoice.
+    const o5 = await send('8659924410', may.id, [{ size_id: sz('Seneca Full Flavor Box'), qty: 5 }, { size_id: sz('Teton Red 100 Box'), qty: 2 }], 'delivery', '');
+    await db.orderSet(c.id, o5.id, 'approve', {});
+    db._as({ phone: '8659924410' }); await db.appOrderAdd(c.id, may.id, o5.id, { lines: [{ size_id: sz('ZYN Cool Mint 6 mg'), qty: 4 }, { size_id: sz('Seneca Full Flavor Box'), qty: 1 }] }); db._as(me0);
+    const o6 = await send('8659924410', may.id, [{ size_id: sz('Marlboro Red Box'), qty: 2 }, { size_id: sz('Swisher Sweets Grape 2/$1.29'), qty: 2 }], 'pickup', '');
+    await db.orderSet(c.id, o6.id, 'approve', {});
+    const r6 = await db.orderSet(c.id, o6.id, 'ready', {});
+    await db.saleSave(c.id, { id: o6.id, action: 'complete', lines: r6.lines.map((l) => ({ size_id: l.size_id, ordered: l.ordered, shipped: l.shipped })) });
   }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.
   const role = import.meta.env && import.meta.env.VITE_FAKE_ROLE;

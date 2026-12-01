@@ -623,9 +623,23 @@ export function makeStock(X) {
     return '<div class="card"><h2>Kept back</h2>' +
       '<label class="lrk"><input type="checkbox" id="ss-kb"' + (on ? ' checked' : '') + dis + ' data-guide="settings-stock-keep-back"> <span><b>Keep some stock back from the ordering app</b></span></label>' +
       '<p class="sm mut">For counting mistakes: the app won’t offer the last few you choose, so two stores can’t buy the same last carton. The Counter can still sell them. You set the amounts on Stock → Stock.' + (owner() ? '' : ' Only owners can turn this on or off.') + '</p>' +
-      (on ? '' : '<p class="sm mut">Off: nothing is kept back. Amounts you set before stay saved for when you turn it back on.</p>') + '</div>';
+      (on ? '' : '<p class="sm mut">Off: nothing is kept back. Amounts you set before stay saved for when you turn it back on.</p>') + '</div>' + appSetHtml();
+  }
+  // Ordering app: what stores see (owners change it; saves when changed).
+  function appSetHtml() {
+    const st = ((X.co() || {}).settings || {}).stock || {}, dis = owner() ? '' : ' disabled';
+    const low = st.low == null ? 5 : st.low;
+    return '<div class="card"><h2>Ordering app</h2>' +
+      '<label class="lrk"><input type="checkbox" id="ss-exact"' + (st.exact ? ' checked' : '') + dis + ' data-guide="settings-stock-exact"> <span><b>Show stores exact counts</b><small>Off: stores see In stock, Low or Out</small></span></label>' +
+      '<label class="fld ssnum"><span>Show “Low” at</span><input class="inp" id="ss-low" inputmode="numeric" value="' + esc(low) + '"' + dis + ' data-guide="settings-stock-low"><small>or fewer of the item’s main size (e.g. cartons)</small></label>' +
+      '<label class="lrk"><input type="checkbox" id="ss-noadd"' + (st.no_adds ? ' checked' : '') + dis + ' data-guide="settings-stock-no-adds"> <span><b>Stop additions once an order is Ready</b><small>Off: stores can add items until it’s picked up, and it goes back to be picked</small></span></label>' +
+      (owner() ? '' : '<p class="sm mut">Only owners change these.</p>') + '</div>';
   }
   function bindSet() {
+    const saveStock = async (p, msg) => { try { X.replaceCo(await db.settingsSet(A.cid, { stock: p })); X.say(msg); } catch (e) { X.say(e.message, true); } X.render(); };
+    const ex = q('#ss-exact'); if (ex) ex.onchange = () => saveStock({ exact: ex.checked }, ex.checked ? '✓ Stores see exact counts' : '✓ Stores see In stock, Low or Out');
+    const lo = q('#ss-low'); if (lo) lo.onchange = () => { const v = Number(lo.value); if (!Number.isInteger(v) || v < 0) { X.say('Type a whole number, 0 or more', true); return; } saveStock({ low: v }, '✓ Saved'); };
+    const na = q('#ss-noadd'); if (na) na.onchange = () => saveStock({ no_adds: na.checked }, '✓ Saved');
     const b = q('#ss-kb'); if (!b) return;
     b.onchange = async () => {
       try { X.replaceCo(await db.settingsSet(A.cid, { keep_back: b.checked })); K().stock = null; X.say(b.checked ? '✓ Kept back is on' : 'Kept back is off'); }

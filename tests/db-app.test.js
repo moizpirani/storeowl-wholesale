@@ -136,3 +136,56 @@ test('Approve by itself: a trusted store with nothing flagged skips the To appro
   assert.equal(o.status, 'held');
   await fails(db, 'select app_order_send($1, $2, $3::jsonb)', [cid, cu.id, J({ lines: [] })], /at least one item/);
 });
+
+test('Store changes: change or cancel before approval; after approval only add; Ready goes back to Approved; invoices in the app', async () => {
+  const { db, cid, cu, ct, it } = await setup();
+  await as(db, MGR, 'mgr@example.com');
+  await one(db, 'select customer_put($1, $2::jsonb)', [cid, J({ id: cu.id, credit_limit: 0 })]);
+  const sw = await one(db, 'select item_put($1, $2::jsonb)', [cid, J({ name: 'Swisher Grape', category: 'cigars', unit: 'cigarillo', sizes: [{ name: 'Box', n: 60, upc: '025900412623', cost: 24.1, prices: { 1: 29.99, 2: 29.49 } }] })]);
+  await one(db, 'select store_person_put($1, $2, $3::jsonb)', [cid, cu.id, J({ name: 'Raj Patel', phone: '8659924410' })]);
+  await as(db, RAJ, '', '8659924410');
+  const o = await one(db, 'select app_order_send($1, $2, $3::jsonb)', [cid, cu.id, J({ lines: [{ size_id: ct.id, qty: 2 }] })]);
+  const ch = await one(db, 'select app_order_edit($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: ct.id, qty: 3 }], note: 'new note' })]);
+  assert.equal(ch.lines[0].ordered, 3); assert.equal(ch.note, 'new note'); assert.equal(ch.changed_at, null, 'the store’s own change isn’t “changed by the wholesaler”');
+  await fails(db, 'select app_order_edit($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: ct.id, qty: 1 }], how: 'delivery' })], /delivery isn't offered/);
+  await fails(db, 'select app_order_add($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: sw.sizes[0].id, qty: 1 }] })], /approved order/);
+
+  await as(db, MGR, 'mgr@example.com');
+  await one(db, 'select order_set($1, $2, $3, $4::jsonb)', [cid, o.id, 'approve', '{}']);
+  await one(db, 'select order_set($1, $2, $3, $4::jsonb)', [cid, o.id, 'ready', '{}']);
+  await as(db, RAJ, '', '8659924410');
+  await fails(db, 'select app_order_edit($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: ct.id, qty: 1 }] })], /already approved/);
+  await fails(db, 'select app_order_cancel($1, $2, $3)', [cid, cu.id, o.id], /call your wholesaler/);
+  // Add 2 more Seneca and a new item: same order, back to Approved, stock set aside for all of it.
+  const ad = await one(db, 'select app_order_add($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: ct.id, qty: 2 }, { size_id: sw.sizes[0].id, qty: 1 }] })]);
+  assert.equal(ad.status, 'held');
+  assert.deepEqual(ad.lines.map((l) => l.ordered), [5, 1]);
+  assert.equal(ad.added.length, 2);
+  await as(db, MGR, 'mgr@example.com');
+  const st = (await one(db, 'select stock_list($1)', [cid])).find((x) => x.item_id === it.id);
+  assert.equal(+st.set_aside, 50);
+  // The owner can stop additions once Ready.
+  await as(db, OWNER, 'owner@example.com');
+  await one(db, 'select company_settings_set($1, $2::jsonb)', [cid, J({ stock: { no_adds: true } })]);
+  await one(db, 'select order_set($1, $2, $3, $4::jsonb)', [cid, o.id, 'ready', '{}']);
+  await as(db, RAJ, '', '8659924410');
+  await fails(db, 'select app_order_add($1, $2, $3, $4::jsonb)', [cid, cu.id, o.id, J({ lines: [{ size_id: ct.id, qty: 1 }] })], /Add anything at pickup/);
+
+  // Completed at the Counter: the invoice shows in the app with what's open; "orders only" people can't see it.
+  await as(db, STAFF, 'staff@example.com');
+  const cur = (await one(db, 'select orders_list($1, $2)', [cid, 'ready']))[0];
+  const inv = await one(db, 'select sale_save($1, $2::jsonb)', [cid, J({ id: o.id, action: 'complete', lines: cur.lines.map((l) => ({ size_id: l.size_id, ordered: l.ordered, shipped: l.shipped })) })]);
+  await as(db, RAJ, '', '8659924410');
+  const list = await one(db, 'select app_invoices($1, $2)', [cid, cu.id]);
+  assert.equal(list.length, 1); assert.equal(list[0].number, inv.number); assert.equal(+list[0].open, +inv.total);
+  const one1 = await one(db, 'select app_invoice($1, $2, $3)', [cid, cu.id, inv.id]);
+  assert.equal(one1.sale.number, inv.number);
+  await as(db, RAJ, '', '8659924410');
+  await one(db, 'select app_person_put($1, $2, $3::jsonb)', [cid, cu.id, J({ name: 'Dev', phone: '8655550192', role: 'orders' })]);
+  await as(db, DEV, '', '8655550192');
+  await fails(db, 'select app_invoices($1, $2)', [cid, cu.id], /see the account/);
+  // Cancel before approval.
+  await as(db, RAJ, '', '8659924410');
+  const o2 = await one(db, 'select app_order_send($1, $2, $3::jsonb)', [cid, cu.id, J({ lines: [{ size_id: ct.id, qty: 1 }] })]);
+  assert.equal((await one(db, 'select app_order_cancel($1, $2, $3)', [cid, cu.id, o2.id])).status, 'cancelled');
+});

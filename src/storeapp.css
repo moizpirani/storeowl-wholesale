@@ -70,3 +70,6 @@ button,input,textarea{font:inherit;color:inherit}
 .satoast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(80px + env(safe-area-inset-bottom));background:var(--navy);color:#fff;padding:11px 16px;border-radius:11px;font-size:14px;font-weight:600;z-index:9;max-width:90vw;text-align:center}
 .satoast.bad{background:var(--red)}
 [hidden]{display:none!important}
+.saedit{display:flex;align-items:center;gap:10px;background:#FFF6DB;border:1px solid #F3D57A;border-radius:12px;padding:10px 12px;margin:0 0 12px}
+.saedit span{flex:1}.saedit b{display:block;font-size:14.5px}.saedit small{color:var(--muted);font-size:12.5px}
+.saadd{color:var(--teal);font-weight:700}

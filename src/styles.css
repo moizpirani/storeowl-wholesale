@@ -665,3 +665,7 @@ tr.odflag td{background:#FFFBF0}
 .oaform{margin:0 0 14px;max-width:720px}.oaform h3{margin:0 0 8px}
 .oarm{margin-right:auto}
 @media (max-width:900px){.oagrid{grid-template-columns:1fr}}
+tr.odadd td{background:#EEF8F6}
+.odaddt{color:var(--teal);font-weight:600}
+.odaddbar{background:#EEF8F6;border:1px solid #BFE3DC;border-radius:9px;padding:8px 10px;color:var(--ink)}
+.ssnum{max-width:340px}.ssnum .inp{width:90px}.ssnum small{display:block;color:var(--muted);font-size:12.5px;margin-top:4px}

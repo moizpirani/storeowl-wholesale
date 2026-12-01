@@ -2279,7 +2279,7 @@ begin
   if p ? 'stock' then
     if r <> 'owner' then raise exception 'only owners can change what the ordering app shows'; end if;
     if coalesce((p->'stock'->>'low')::int, 5) not between 0 and 999 then raise exception 'low can be 0 to 999'; end if;
-    s := s || jsonb_build_object('stock', coalesce(before->'stock','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'stock') x(k, v) where k in ('exact','low'))); end if;
+    s := s || jsonb_build_object('stock', coalesce(before->'stock','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'stock') x(k, v) where k in ('exact','low','no_adds'))); end if;
   if p ? 'app' then
     if r <> 'owner' then raise exception 'only owners can change how the ordering app looks'; end if;
     if coalesce(p->'app'->>'color','') !~ '^(#[0-9A-Fa-f]{6})?$' then raise exception 'pick a color'; end if;
@@ -3598,7 +3598,7 @@ begin
       'tobacco', c.tobacco),
     'me', _person_json(sp),
     'owes', case when sp.role <> 'orders' then _owes_now(c.id) end,
-    'company', jsonb_build_object('name', co.name, 'phone', co.phone, 'home', (select state from company_states where company_id = co.id and is_home), 'lic_need', co.settings->'lic_need', 'remind_days', co.settings->'remind_days', 'exact', exact),
+    'company', jsonb_build_object('name', co.name, 'phone', co.phone, 'home', (select state from company_states where company_id = co.id and is_home), 'lic_need', co.settings->'lic_need', 'remind_days', co.settings->'remind_days', 'exact', exact, 'no_adds', coalesce((co.settings->'stock'->>'no_adds')::boolean, false)),
     'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'category', i.category, 'photo', i.photo, 'unit', i.unit,
         'stock', case when exact then floor(coalesce((st->>(i.id::text))::numeric, 0) / greatest(ms.n, 1)) end,
         'tag', case when coalesce((st->>(i.id::text))::numeric, 0) <= 0 then 'out' when coalesce((st->>(i.id::text))::numeric, 0) <= low * greatest(ms.n, 1) then 'low' else 'in' end,
@@ -3730,3 +3730,135 @@ language sql stable security definer set search_path = public as $$
   from companies where id = p_company $$;
 revoke execute on function app_brand(uuid) from public;
 grant execute on function app_brand(uuid) to anon, authenticated;
+
+-- =====================================================================
+-- Phase 5, part 3 (2026-12-01): order changes and invoices in the app. Moiz: "yes build it all together".
+-- · Before it's approved (ordered) the store can change anything, or cancel it.
+-- · After it's approved, until it's completed, the store can only ADD items. They go on the same order (sales.added keeps
+--   what was added when). A Ready order goes back to Approved so the new items get picked. If the additions bring a new
+--   flag (e.g. over the credit limit) the order goes back to To approve. Settings → Stock `stock.no_adds` (owners, off by
+--   default) stops additions once an order is Ready.
+-- · The wholesaler changing an order sets changed_at, so the store sees "changed by …".
+-- · The store sees its invoices and credit memos (not "orders only" people) and can open each one.
+-- =====================================================================
+alter table sales add column if not exists added jsonb not null default '[]'::jsonb;  -- [{size_id, qty, at, by}]
+alter table sales add column if not exists changed_at timestamptz;
+
+create or replace function _store_order(p_company uuid, p_customer uuid, p_sale uuid, sp store_people) returns sales
+language plpgsql stable security definer set search_path = public as $$
+declare s sales;
+begin
+  select * into s from sales where id = p_sale and company_id = p_company and customer_id = p_customer and source = 'app';
+  if s.id is null or (sp.role = 'orders' and s.person_id is distinct from sp.id) then raise exception 'order not found'; end if;
+  return s;
+end $$;
+
+-- Change an order that isn't approved yet: new lines (qty), how, note. Empty lines = take everything off → cancel instead.
+create or replace function app_order_edit(p_company uuid, p_customer uuid, p_sale uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); s sales; c customers; nl jsonb; pr jsonb;
+begin
+  s := _store_order(p_company, p_customer, p_sale, sp);
+  if s.status <> 'ordered' then raise exception 'this order is already approved — you can add items to it'; end if;
+  perform set_config('app.store_edit', 'on', true);
+  select * into c from customers where id = p_customer;
+  select coalesce(jsonb_agg(jsonb_build_object('size_id', x->>'size_id', 'ordered', (x->>'qty')::int, 'shipped', (x->>'qty')::int)), '[]'::jsonb)
+    into nl from jsonb_array_elements(coalesce(p->'lines','[]'::jsonb)) x where coalesce((x->>'qty')::int, 0) > 0;
+  if jsonb_array_length(nl) = 0 then raise exception 'to take everything off, cancel the order'; end if;
+  if coalesce(p->>'how', s.how) = 'delivery' and not coalesce((c.app->>'delivery')::boolean, false) then raise exception 'delivery isn''t offered to your store — pick up instead'; end if;
+  pr := _sale_price(p_company, c.level, nl);
+  update sales set lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, flags = _order_flags(c, (pr->>'total')::numeric),
+    how = coalesce(nullif(p->>'how',''), how), note = case when p ? 'note' then left(trim(coalesce(p->>'note','')), 300) else note end, updated_at = now()
+    where id = s.id returning * into s;
+  perform _log(p_company, 'app order changed by the store', jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', p_customer, 'by', sp.name, 'total', s.total));
+  return _app_order_json(s);
+end $$;
+
+create or replace function app_order_cancel(p_company uuid, p_customer uuid, p_sale uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); s sales;
+begin
+  s := _store_order(p_company, p_customer, p_sale, sp);
+  if s.status <> 'ordered' then raise exception 'this order is already approved — call your wholesaler to cancel it'; end if;
+  update sales set status = 'cancelled', updated_at = now() where id = s.id returning * into s;
+  perform _log(p_company, 'app order cancelled by the store', jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', p_customer, 'by', sp.name));
+  return _app_order_json(s);
+end $$;
+
+-- Add items to an approved (or ready) order. p = {lines:[{size_id, qty}]}
+create or replace function app_order_add(p_company uuid, p_customer uuid, p_sale uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); s sales; c customers; a jsonb; nl jsonb; pr jsonb; fl jsonb; newflag boolean; st text;
+begin
+  s := _store_order(p_company, p_customer, p_sale, sp);
+  if s.status not in ('held','ready') then raise exception 'you can add items to an approved order that isn''t picked up yet'; end if;
+  if s.status = 'ready' and coalesce((select (settings->'stock'->>'no_adds')::boolean from companies where id = p_company), false) then
+    raise exception 'your order is ready. Add anything at pickup, or send a new order'; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('size_id', x->>'size_id', 'qty', (x->>'qty')::int)), '[]'::jsonb) into a
+    from jsonb_array_elements(coalesce(p->'lines','[]'::jsonb)) x where coalesce((x->>'qty')::int, 0) > 0;
+  if jsonb_array_length(a) = 0 then raise exception 'add at least one item'; end if;
+  select * into c from customers where id = p_customer;
+  -- old lines plus the new quantities (a new item becomes a new line)
+  select coalesce(jsonb_agg(jsonb_build_object('size_id', sid, 'ordered', ord, 'shipped', shp) order by first), '[]'::jsonb) into nl from (
+    select sid, sum(ord) ord, sum(shp) shp, min(first) first from (
+      select l->>'size_id' sid, (l->>'ordered')::int ord, (l->>'shipped')::int shp, n first from jsonb_array_elements(s.lines) with ordinality t(l, n)
+      union all select x->>'size_id', (x->>'qty')::int, (x->>'qty')::int, 1000 + n from jsonb_array_elements(a) with ordinality t(x, n)) u group by sid) g;
+  pr := _sale_price(p_company, c.level, nl);
+  fl := _order_flags(c, (pr->>'total')::numeric);
+  newflag := exists (select 1 from jsonb_array_elements(fl) f where not exists (select 1 from jsonb_array_elements(s.flags) o where o->>'k' = f->>'k'));
+  st := case when newflag then 'ordered' when s.status = 'ready' then 'held' else s.status end;
+  update sales set lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, flags = fl, status = st,
+    ready_at = case when st = 'held' then null else ready_at end,
+    added = added || (select jsonb_agg(x || jsonb_build_object('at', now(), 'by', sp.name)) from jsonb_array_elements(a) x), updated_at = now()
+    where id = s.id returning * into s;
+  perform _log(p_company, 'items added to an app order', jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', p_customer, 'by', sp.name, 'added', a, 'total', s.total, 'flags', fl));
+  return _app_order_json(s);
+end $$;
+
+-- The order json for the app now also says what was added and when the wholesaler changed it.
+create or replace function _app_order_json(s sales) returns jsonb language sql stable as $$
+  select jsonb_build_object('id', s.id, 'order_no', s.order_no, 'status', s.status, 'how', s.how, 'note', s.note, 'lines', s.lines, 'total', s.total,
+    'units', s.units, 'flags', s.flags, 'by', s.by_name, 'created_at', s.created_at, 'approved_at', s.approved_at, 'ready_at', s.ready_at,
+    'posted_at', s.posted_at, 'number', s.number, 'decline_why', s.decline_why, 'parent_id', s.parent_id, 'added', s.added, 'changed_at', s.changed_at) $$;
+
+-- The store's invoices and credit memos (last 2 years): what's still open on each and whether it's past due.
+create or replace function app_invoices(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); o jsonb;
+begin
+  if sp.role = 'orders' then raise exception 'ask the store owner to let you see the account'; end if;
+  o := _open_items(p_customer, current_date);
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'number', s.number, 'kind', s.kind, 'status', s.status, 'date', s.invoice_date, 'total', s.total,
+      'order_no', s.order_no, 'open', coalesce((select (x->>'open')::numeric from jsonb_array_elements(o->'invoices') x where x->>'id' = s.id::text), 0),
+      'late', coalesce((select (x->>'late')::int from jsonb_array_elements(o->'invoices') x where x->>'id' = s.id::text), 0)) order by s.invoice_date desc, s.number desc)
+    from sales s where s.company_id = p_company and s.customer_id = p_customer and s.status in ('posted','void') and s.invoice_date > current_date - 730), '[]'::jsonb);
+end $$;
+
+-- One invoice for the store, the same data the office prints from.
+create or replace function app_invoice(p_company uuid, p_customer uuid, p_sale uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); s sales;
+begin
+  if sp.role = 'orders' then raise exception 'ask the store owner to let you see the account'; end if;
+  select * into s from sales where id = p_sale and company_id = p_company and customer_id = p_customer and status in ('posted','void');
+  if s.id is null then raise exception 'invoice not found'; end if;
+  return jsonb_build_object('sale', _sale_json(s.id), 'customer', _cust_json(s.customer_id), 'company', _company_json(p_company) - 'role');
+end $$;
+
+-- The wholesaler changing an order (order_set 'change') is shown to the store.
+create or replace function _app_changed() returns trigger language plpgsql as $$
+begin
+  if new.source = 'app' and new.lines is distinct from old.lines and new.status = old.status and new.status in ('ordered','held','ready','backorder')
+     and new.added is not distinct from old.added and current_setting('app.store_edit', true) is distinct from 'on' then
+    new.changed_at := now();
+  end if;
+  return new;
+end $$;
+drop trigger if exists sales_app_changed on sales;
+create trigger sales_app_changed before update on sales for each row execute function _app_changed();
+
+revoke execute on function app_order_edit(uuid,uuid,uuid,jsonb), app_order_cancel(uuid,uuid,uuid), app_order_add(uuid,uuid,uuid,jsonb),
+  app_invoices(uuid,uuid), app_invoice(uuid,uuid,uuid) from public, anon;
+grant execute on function app_order_edit(uuid,uuid,uuid,jsonb), app_order_cancel(uuid,uuid,uuid), app_order_add(uuid,uuid,uuid,jsonb),
+  app_invoices(uuid,uuid), app_invoice(uuid,uuid,uuid) to authenticated;
+revoke execute on function _store_order(uuid,uuid,uuid,store_people), _app_changed() from public, anon, authenticated;

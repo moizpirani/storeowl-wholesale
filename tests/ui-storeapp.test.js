@@ -105,3 +105,57 @@ test('Store owner adds an "orders only" manager, who sees no balance', async () 
   await tick(10);
   assert.match($('#app').textContent, /isn’t set up with a wholesaler yet/);
 });
+
+test('Store app: change before approval, cancel, add items after approval, then the invoice in Account', async () => {
+  const { db, c, cu, sen, sw } = await world();
+  document.getElementById('app').innerHTML = ''; localStorage.clear();
+  db._as({ phone: '8659924410' });
+  const o = await db.appOrderSend(c.id, cu.id, { lines: [{ size_id: sen.sizes[0].id, qty: 2 }] });
+  startStoreApp(document.getElementById('app'), db, {});
+  await tick(10);
+  $('[data-order="' + o.id + '"]').click(); await tick();
+  checkTags('order sent');
+  $('#sa-oedit').click(); await tick();
+  assert.match($('#app').textContent, /Changing A-1001/);
+  checkTags('changing an order');
+  $('[data-inc="' + sen.sizes[0].id + '"]').click(); await tick();
+  $('#sa-send').click(); await tick(10);
+  assert.match($('#app').textContent, /Order A-1001 changed/);
+  assert.equal((await db.appOrders(c.id, cu.id))[0].lines[0].ordered, 3);
+
+  // Approved by the wholesaler → only Add items.
+  db._as('owner@example.com'); await db.orderSet(c.id, o.id, 'approve', {}); await db.orderSet(c.id, o.id, 'ready', {}); db._as({ phone: '8659924410' });
+  $('[data-tab="home"]').click(); await tick(10);
+  $('[data-order="' + o.id + '"]').click(); await tick();
+  assert.equal($('#sa-oedit'), null); assert.ok($('#sa-oadd'));
+  $('#sa-oadd').click(); await tick();
+  assert.match($('#app').textContent, /Adding to order A-1001/);
+  $('[data-add="' + sw.sizes[0].id + '"]').click(); await tick();
+  $('[data-tab="cart"]').click(); await tick();
+  checkTags('adding to an order');
+  $('#sa-send').click(); await tick(10);
+  assert.match($('#app').textContent, /Added to order A-1001/);
+  assert.match($('#app').textContent, /1 added after approval/);
+  const now = (await db.appOrders(c.id, cu.id))[0];
+  assert.equal(now.status, 'held', 'it was Ready: back to be picked');
+
+  // Completed at the Counter → the invoice shows in Account → Invoices.
+  db._as('owner@example.com');
+  const inv = await db.saleSave(c.id, { id: o.id, action: 'complete', lines: now.lines.map((l) => ({ size_id: l.size_id, ordered: l.ordered, shipped: l.shipped })) });
+  db._as({ phone: '8659924410' });
+  $('[data-tab="acct"]').click(); await tick(10);
+  $('#sa-invs').click(); await tick(10);
+  checkTags('invoices');
+  assert.match($('#app').textContent, new RegExp('Invoice ' + inv.number));
+  assert.match($('#app').textContent, /Open · \$/);
+  $('[data-inv="' + inv.id + '"]').click(); await tick(10);
+  checkTags('one invoice');
+  assert.match($('#app').textContent, /Download PDF/);
+
+  // A new order can be cancelled before approval.
+  const o2 = await db.appOrderSend(c.id, cu.id, { lines: [{ size_id: sen.sizes[0].id, qty: 1 }] });
+  $('[data-tab="home"]').click(); await tick(10);
+  $('[data-order="' + o2.id + '"]').click(); await tick();
+  $('#sa-ocancel').click(); await tick(); $('#sa-ocancel').click(); await tick(10);
+  assert.match($('#app').textContent, /cancelled/);
+});

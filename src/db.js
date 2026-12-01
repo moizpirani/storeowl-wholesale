@@ -153,6 +153,11 @@ export function makeDb(sb) {
     appOrderSend: (id, cust, p) => rpc('app_order_send', { p_company: id, p_customer: cust, p }),
     appOrders: (id, cust) => rpc('app_orders', { p_company: id, p_customer: cust }),
     appPeople: (id, cust) => rpc('app_people', { p_company: id, p_customer: cust }),
+    appOrderEdit: (id, cust, sale, p) => rpc('app_order_edit', { p_company: id, p_customer: cust, p_sale: sale, p }),
+    appOrderCancel: (id, cust, sale) => rpc('app_order_cancel', { p_company: id, p_customer: cust, p_sale: sale }),
+    appOrderAdd: (id, cust, sale, p) => rpc('app_order_add', { p_company: id, p_customer: cust, p_sale: sale, p }),
+    appInvoices: (id, cust) => rpc('app_invoices', { p_company: id, p_customer: cust }),
+    appInvoice: (id, cust, sale) => rpc('app_invoice', { p_company: id, p_customer: cust, p_sale: sale }),
     appPersonPut: (id, cust, p) => rpc('app_person_put', { p_company: id, p_customer: cust, p }),
     appPersonRemove: (id, cust, pid) => rpc('app_person_remove', { p_company: id, p_customer: cust, p_id: pid }),
     // Phase 4, part 3: counts.
@@ -294,6 +299,11 @@ export function makeFake(opts) {
     if (!c || !c.active || !(c.app || {}).on) throw new Error('Ordering in the app is turned off for this store');
     return sp;
   }
+  function storeOrder(cid, cust, sale, sp) {
+    const x = S.sales.find((y) => y.id === sale && y.company_id === cid && y.customer_id === cust && y.source === 'app');
+    if (!x || (sp.role === 'orders' && x.person_id !== sp.id)) throw new Error('Order not found');
+    return x;
+  }
   function orderFlags(c, total) {
     const f = [];
     if (+c.credit_limit > 0 && owesNow(c) + total > +c.credit_limit) f.push({ k: 'credit', t: 'Over credit limit' });
@@ -301,7 +311,7 @@ export function makeFake(opts) {
     return f;
   }
   const appOrderOut = (x) => ({ id: x.id, order_no: x.order_no, status: x.status, how: x.how, note: x.note, lines: copy(x.lines), total: x.total, units: x.units, flags: copy(x.flags || []),
-    by: x.by_name, created_at: x.created_at, approved_at: x.approved_at || null, ready_at: x.ready_at || null, posted_at: x.posted_at || null, number: x.number || null, decline_why: x.decline_why || '', parent_id: x.parent_id || null });
+    by: x.by_name, created_at: x.created_at, approved_at: x.approved_at || null, ready_at: x.ready_at || null, posted_at: x.posted_at || null, number: x.number || null, decline_why: x.decline_why || '', parent_id: x.parent_id || null, added: copy(x.added || []), changed_at: x.changed_at || null });
   const orderOut = (x) => Object.assign(saleOut(x), { person: ((S.people.find((p) => p.id === x.person_id) || {}).name) || null });
   function backorder(cid, x) {
     const bl = x.lines.filter((l) => +l.ordered > +l.shipped).map((l) => ({ size_id: l.size_id, ordered: l.ordered - l.shipped, shipped: l.ordered - l.shipped }));
@@ -859,7 +869,7 @@ export function makeFake(opts) {
       Object.assign(s, { customer_id: cu.id, lines: pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; }),
         total: pr.total, units: pr.count, updated_at: now });
       if (String(p.lic_reason || '').trim()) s.lic_reason = p.lic_reason.trim().slice(0, 200);
-      if (p.action === 'suspend') { if (!wasApp) s.status = 'suspended'; log(cid, 'sale suspended', { sale: s.id, customer: cu.id, total: s.total }); }
+      if (p.action === 'suspend') { if (!wasApp) s.status = 'suspended'; else s.changed_at = now; log(cid, 'sale suspended', { sale: s.id, customer: cu.id, total: s.total }); }
       else if (p.action === 'review') { s.status = 'review'; s.why = p.why.trim().slice(0, 300); s.sent_at = now; log(cid, 'sale sent for review', { sale: s.id, customer: cu.id, why: s.why, total: s.total }); }
       else {
         const co = S.companies.find((x) => x.id === cid);
@@ -941,7 +951,9 @@ export function makeFake(opts) {
           if (!(sh >= 0 && sh <= +l.ordered)) throw new Error('Shipped can be 0 to what they ordered'); return { size_id: l.size_id, ordered: +l.ordered, shipped: sh }; });
         else { nl = p.lines || []; if (!nl.length) throw new Error('An order needs at least one item'); }
         const pr = priceLines(cid, c.level, nl);
+        const sameSt = act !== 'ready' || x.status === 'ready';
         Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, updated_at: now });
+        if (sameSt) x.changed_at = now;
         if (act === 'ready') { x.status = 'ready'; x.ready_at = now; }
         log(cid, act === 'ready' ? 'app order ready' : 'app order changed', { sale: x.id, order: x.order_no, customer: x.customer_id, total: x.total });
       } else if (act === 'unready') {
@@ -983,7 +995,7 @@ export function makeFake(opts) {
       }).filter(Boolean).sort((a, b) => (a.category === b.category ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.category < b.category ? -1 : 1));
       return { store: { name: c.name, store_no: c.store_no || '', state: c.state || '', terms: c.terms || '', app: copy(c.app || {}), licenses: copy(c.licenses || []), tobacco: c.tobacco !== false },
         me: personOut(sp), owes: sp.role !== 'orders' ? owesNow(c) : null,
-        company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact }, items };
+        company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact, no_adds: !!(st.stock || {}).no_adds }, items };
     },
     async appOrderSend(cid, cust, p) {
       const sp = storeMe(cid, cust), c = S.customers.find((x) => x.id === cust), co = S.companies.find((x) => x.id === cid);
@@ -1006,6 +1018,54 @@ export function makeFake(opts) {
       const sp = storeMe(cid, cust), ago = Date.now() - 60 * 86400000, open = ['ordered', 'held', 'ready', 'backorder'];
       return S.sales.filter((x) => x.company_id === cid && x.customer_id === cust && x.source === 'app' && (sp.role !== 'orders' || x.person_id === sp.id) && (open.includes(x.status) || Date.parse(x.updated_at) > ago))
         .sort((a, b) => (open.includes(a.status) !== open.includes(b.status) ? (open.includes(a.status) ? -1 : 1) : a.created_at < b.created_at ? 1 : -1)).map(appOrderOut);
+    },
+    async appOrderEdit(cid, cust, sale, p) {
+      const sp = storeMe(cid, cust), x = storeOrder(cid, cust, sale, sp), c = S.customers.find((y) => y.id === cust);
+      if (x.status !== 'ordered') throw new Error('This order is already approved — you can add items to it');
+      const nl = (p.lines || []).filter((l) => +l.qty > 0).map((l) => ({ size_id: l.size_id, ordered: +l.qty, shipped: +l.qty }));
+      if (!nl.length) throw new Error('To take everything off, cancel the order');
+      if ((p.how || x.how) === 'delivery' && !(c.app || {}).delivery) throw new Error('Delivery isn’t offered to your store — pick up instead');
+      const pr = priceLines(cid, c.level, nl);
+      Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, flags: orderFlags(c, pr.total), how: p.how || x.how, note: 'note' in p ? String(p.note || '').trim().slice(0, 300) : x.note, updated_at: new Date().toISOString() });
+      log(cid, 'app order changed by the store', { sale: x.id, order: x.order_no, customer: cust, by: sp.name, total: x.total });
+      return appOrderOut(x);
+    },
+    async appOrderCancel(cid, cust, sale) {
+      const sp = storeMe(cid, cust), x = storeOrder(cid, cust, sale, sp);
+      if (x.status !== 'ordered') throw new Error('This order is already approved — call your wholesaler to cancel it');
+      Object.assign(x, { status: 'cancelled', updated_at: new Date().toISOString() });
+      log(cid, 'app order cancelled by the store', { sale: x.id, order: x.order_no, customer: cust, by: sp.name });
+      return appOrderOut(x);
+    },
+    async appOrderAdd(cid, cust, sale, p) {
+      const sp = storeMe(cid, cust), x = storeOrder(cid, cust, sale, sp), c = S.customers.find((y) => y.id === cust), co = S.companies.find((y) => y.id === cid);
+      if (!['held', 'ready'].includes(x.status)) throw new Error('You can add items to an approved order that isn’t picked up yet');
+      if (x.status === 'ready' && ((co.settings || {}).stock || {}).no_adds) throw new Error('Your order is ready. Add anything at pickup, or send a new order');
+      const a = (p.lines || []).filter((l) => +l.qty > 0).map((l) => ({ size_id: l.size_id, qty: +l.qty }));
+      if (!a.length) throw new Error('Add at least one item');
+      const nl = x.lines.map((l) => ({ size_id: l.size_id, ordered: +l.ordered, shipped: +l.shipped }));
+      a.forEach((l) => { const e = nl.find((y) => y.size_id === l.size_id); if (e) { e.ordered += l.qty; e.shipped += l.qty; } else nl.push({ size_id: l.size_id, ordered: l.qty, shipped: l.qty }); });
+      const pr = priceLines(cid, c.level, nl), fl = orderFlags(c, pr.total), now = new Date().toISOString();
+      const newflag = fl.some((f) => !(x.flags || []).some((o) => o.k === f.k));
+      const st = newflag ? 'ordered' : x.status === 'ready' ? 'held' : x.status;
+      Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, flags: fl, status: st, ready_at: st === 'held' ? null : x.ready_at, updated_at: now,
+        added: (x.added || []).concat(a.map((l) => Object.assign({}, l, { at: now, by: sp.name }))) });
+      log(cid, 'items added to an app order', { sale: x.id, order: x.order_no, customer: cust, by: sp.name, added: a, total: x.total, flags: fl });
+      return appOrderOut(x);
+    },
+    async appInvoices(cid, cust) {
+      const sp = storeMe(cid, cust); if (sp.role === 'orders') throw new Error('Ask the store owner to let you see the account');
+      const c = S.customers.find((y) => y.id === cust), o = openOf(c), cut = new Date(Date.now() - 730 * 86400000).toISOString().slice(0, 10);
+      return S.sales.filter((x) => x.company_id === cid && x.customer_id === cust && ['posted', 'void'].includes(x.status) && (x.invoice_date || '') > cut)
+        .sort((a, b) => (a.invoice_date === b.invoice_date ? b.number - a.number : a.invoice_date < b.invoice_date ? 1 : -1))
+        .map((x) => { const oi = (o.invoices || []).find((y) => y.id === x.id); return { id: x.id, number: x.number, kind: x.kind || 'invoice', status: x.status, date: x.invoice_date, total: x.total, order_no: x.order_no || null, open: oi ? oi.open : 0, late: oi ? oi.late : 0 }; });
+    },
+    async appInvoice(cid, cust, sale) {
+      const sp = storeMe(cid, cust); if (sp.role === 'orders') throw new Error('Ask the store owner to let you see the account');
+      const x = S.sales.find((y) => y.id === sale && y.company_id === cid && y.customer_id === cust && ['posted', 'void'].includes(y.status));
+      if (!x) throw new Error('Invoice not found');
+      const co = cj(S.companies.find((y) => y.id === cid)); delete co.role;
+      return { sale: saleOut(x), customer: custOut(S.customers.find((y) => y.id === cust)), company: co };
     },
     async appPeople(cid, cust) { const sp = storeMe(cid, cust); if (sp.role !== 'owner') throw new Error('Only the store owner can see this'); return peopleOf(cust).map(personOut); },
     async appPersonPut(cid, cust, p) {

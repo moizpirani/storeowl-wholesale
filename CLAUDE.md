@@ -299,3 +299,14 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     Not yet: invoices / statements / tax reports in the app, license photo upload, Notify me, rewards (piece 3), pay in the app.
   - Pictures: `VITE_FAKE=1 VITE_FAKE_DEMO=1 VITE_FAKE_USER=moiz@example.com VITE_FAKE_PHONE=8659924410 npx vite` → /order.html (demo adds
     people and app orders). Fake helpers `_as(who)` / `sendPhoneCode` / `verifyPhoneCode` (code 123456). Tests: `db-app`, `ui-orders`, `ui-storeapp`.
+  - **Part 3 (built 2026-12-01, Moiz: "yes build it all together"; schema section "Phase 5, part 3"):** pick up is always offered; delivery
+    only when the store's `app.delivery` is on (database refuses otherwise). Store side: **Change order / Cancel order** while it's waiting for
+    approval (`app_order_edit` — sets `app.store_edit` so it isn't shown as the wholesaler's change — / `app_order_cancel`); after approval only
+    **Add items** (`app_order_add`): same order, `sales.added` [{size_id, qty, at, by}], Ready → back to Approved, a NEW flag → back to To approve;
+    Settings → Stock `stock.no_adds` (owners, off by default) stops additions once Ready. Trigger `_app_changed` sets `changed_at` when the
+    wholesaler changes lines (the app shows "<wholesaler> changed this order"). App order page: steps (Out for delivery / Delivered for delivery
+    orders), "N added after approval", Open invoice once done; Account → **Invoices** (`app_invoices`: open / paid / past due, credits) → one
+    invoice (`app_invoice`) with Download PDF (`invoicePdf`) and EDI file (`ediFile`). "Orders only" people can't see invoices. Office: Orders panel
+    shows added lines (teal) and "The store added items after approval", delivery wording (Picked · out for delivery…, Delivered · complete at the
+    Counter); Settings → Stock card **Ordering app** (exact counts, Show "Low" at N, Stop additions once Ready; owners). Edit / add use a separate
+    list in the app (`A.edit`, the normal cart stays). Still to come: texts (Ready / Declined / Done), statements and tax reports in the app.

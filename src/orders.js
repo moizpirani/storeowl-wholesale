@@ -67,14 +67,17 @@ export function makeOrders(X) {
   }
   function panelHtml(s) {
     const S = O(), ck = checks(s), edit = S.ship && S.ship.id === s.id;
+    const addN = {}; (s.added || []).forEach((x) => { addN[x.size_id] = (addN[x.size_id] || 0) + +x.qty; });
+    const dl = s.how === 'delivery';
     const lines = s.lines.map((l) => {
       const short = +l.ordered - +l.shipped;
       const sh = edit ? '<input class="inp odship" data-odsh="' + esc(l.size_id) + '" inputmode="numeric" value="' + esc(S.ship.v[l.size_id]) + '" data-guide="orders-order-shipped">'
         : (short > 0 ? '<span class="miss">' + l.shipped + ' · ' + short + ' short</span>' : String(l.shipped));
-      return '<tr><td><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' · ' + esc(catName(l.category)) + '</small></td><td class="n">' + l.ordered + '</td><td class="n">' + sh + '</td><td class="n">' + $(l.total) + '</td></tr>';
+      return '<tr' + (addN[l.size_id] ? ' class="odadd"' : '') + '><td><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' · ' + esc(catName(l.category)) + (addN[l.size_id] ? ' · <span class="odaddt">+' + addN[l.size_id] + ' added after approval</span>' : '') + '</small></td><td class="n">' + l.ordered + '</td><td class="n">' + sh + '</td><td class="n">' + $(l.total) + '</td></tr>';
     }).join('');
     const flags = ck.length ? '<div class="licbar odbar"><div class="tx"><b>' + esc(ck.join(' · ')) + '.</b> The order still came in' + (licOf(s.customer_id).length ? ' — the store was told in the app.' : '.') + '</div>' +
       (licOf(s.customer_id).length ? '<button class="btn sm" id="od-lic" data-guide="orders-order-licenses">Licenses ›</button>' : '') + '</div>' : '';
+    const addBar = (s.added || []).length ? '<p class="sm odaddbar"><b>The store added items after approval</b> · ' + esc(X.when(s.added[s.added.length - 1].at)) + (s.status === 'held' ? ' · pick them too' : '') + '</p>' : '';
     const info = '<p class="sm mut">' + (s.how === 'delivery' ? 'Delivery' : 'Pick up') + ' · sent ' + esc(X.when(s.created_at)) + (s.person ? ' by ' + esc(s.person) : '') +
       (s.approved_at ? ' · approved ' + esc(X.when(s.approved_at)) + (s.approved_by ? ' by ' + esc(s.approved_by) : '') : '') + '</p>';
     const note = s.note ? '<div class="odnote"><span class="sm mut">Store’s note</span><br>' + esc(s.note) + '</div>' : '';
@@ -87,10 +90,10 @@ export function makeOrders(X) {
       acts = mgr() ? '<button class="btn" id="od-dec" data-guide="orders-order-decline">Decline…</button><button class="btn amber" id="od-ok" data-guide="orders-order-approve">' + (ck.length ? 'Approve anyway' : 'Approve') + '</button>'
         : '<span class="sm mut">Waiting for an owner or manager to approve.</span>';
     } else if (s.status === 'held') {
-      acts = edit ? '<button class="btn" id="od-shx" data-guide="orders-order-shipped-cancel">Cancel</button><button class="btn amber" id="od-shok" data-guide="orders-order-shipped-save">It’s ready</button>'
-        : (mgr() ? '<button class="btn" id="od-dec" data-guide="orders-order-decline">Decline…</button>' : '') + '<button class="btn" id="od-ctr" data-guide="orders-order-counter">Open at the Counter</button><button class="btn amber" id="od-rd" data-guide="orders-order-ready">Picked · mark ready…</button>';
+      acts = edit ? '<button class="btn" id="od-shx" data-guide="orders-order-shipped-cancel">Cancel</button><button class="btn amber" id="od-shok" data-guide="orders-order-shipped-save">' + (dl ? 'It’s out for delivery' : 'It’s ready') + '</button>'
+        : (mgr() ? '<button class="btn" id="od-dec" data-guide="orders-order-decline">Decline…</button>' : '') + '<button class="btn" id="od-ctr" data-guide="orders-order-counter">Open at the Counter</button><button class="btn amber" id="od-rd" data-guide="orders-order-ready">' + (dl ? 'Picked · out for delivery…' : 'Picked · mark ready…') + '</button>';
     } else if (s.status === 'ready') {
-      acts = '<button class="btn" id="od-unrd" data-guide="orders-order-unready">Not ready after all</button><button class="btn amber" id="od-ctr" data-guide="orders-order-counter">Complete at the Counter</button>';
+      acts = '<button class="btn" id="od-unrd" data-guide="orders-order-unready">' + (dl ? 'Not out after all' : 'Not ready after all') + '</button><button class="btn amber" id="od-ctr" data-guide="orders-order-counter">' + (dl ? 'Delivered · complete at the Counter' : 'Complete at the Counter') + '</button>';
     } else if (s.status === 'declined') {
       acts = '<span class="sm">Declined · ' + esc(s.decline_why) + '</span>';
     } else if (s.number) {
@@ -98,7 +101,7 @@ export function makeOrders(X) {
     }
     const shipHint = edit ? '<p class="sm">Type what you picked. Anything short goes on a backorder when it’s completed.</p>' : '';
     return '<aside class="card panel ivpan odpan"><div class="hdr"><h2>' + orderNo(s.order_no) + ' · ' + esc(s.customer.name) + '</h2><button class="x" id="od-x" aria-label="Close" data-guide="orders-order-close">×</button></div>' +
-      info + flags + shipHint + '<table class="t tsm"><thead><tr><th>Item</th><th class="n">Ordered</th><th class="n">' + (edit ? 'Picked' : 'Shipped') + '</th><th class="n">Total</th></tr></thead><tbody>' + lines +
+      info + flags + addBar + shipHint + '<table class="t tsm"><thead><tr><th>Item</th><th class="n">Ordered</th><th class="n">' + (edit ? 'Picked' : 'Shipped') + '</th><th class="n">Total</th></tr></thead><tbody>' + lines +
       '<tr><td colspan="3"><b>Total</b></td><td class="n"><b>' + $(s.total) + '</b></td></tr></tbody></table>' + note + ask +
       (acts ? '<div class="rowr odacts">' + acts + '</div>' : '') + '<p class="fmsg bad" id="od-perr"></p></aside>';
   }
@@ -124,9 +127,10 @@ export function makeOrders(X) {
     $$('[data-odsh]').forEach((i) => { i.oninput = () => { S.ship.v[i.dataset.odsh] = i.value; }; });
     g('#od-shx', () => { S.ship = null; X.render(); });
     g('#od-shok', () => {
+      const sx = cur(), dl = sx && sx.how === 'delivery';
       const lines = Object.keys(S.ship.v).map((k) => ({ size_id: k, shipped: S.ship.v[k] === '' ? 0 : Number(S.ship.v[k]) }));
       if (lines.some((l) => !Number.isInteger(l.shipped) || l.shipped < 0)) { perr('Type whole numbers'); return; }
-      act('ready', { lines }, (s) => '✓ ' + orderNo(s.order_no) + ' is ready');
+      act('ready', { lines }, (s) => '✓ ' + orderNo(s.order_no) + (dl ? ' is out for delivery' : ' is ready'));
     });
     g('#od-unrd', () => act('unready', {}, (s) => orderNo(s.order_no) + ' is back to approved'));
     g('#od-ctr', () => { const s = cur(); if (s) X.openSale(s); });
