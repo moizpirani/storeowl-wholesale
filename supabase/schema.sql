@@ -3637,6 +3637,7 @@ begin
   if jsonb_array_length(nl) = 0 then raise exception 'add at least one item'; end if;
   if jsonb_array_length(nl) > 300 then raise exception 'that''s too many items for one order'; end if;
   if coalesce(p->>'how','pickup') not in ('pickup','delivery') then raise exception 'pick pickup or delivery'; end if;
+  if p->>'how' = 'delivery' and not coalesce((c.app->>'delivery')::boolean, false) then raise exception 'delivery isn''t offered to your store — pick up instead'; end if;
   pr := _sale_price(p_company, c.level, nl);
   fl := _order_flags(c, (pr->>'total')::numeric);
   auto := coalesce((c.app->>'approve')::boolean, true) = false and jsonb_array_length(fl) = 0;

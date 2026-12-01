@@ -991,6 +991,7 @@ export function makeFake(opts) {
       if (!nl.length) throw new Error('Add at least one item');
       if (nl.length > 300) throw new Error('That’s too many items for one order');
       const how = p.how || 'pickup'; if (!['pickup', 'delivery'].includes(how)) throw new Error('Pick pickup or delivery');
+      if (how === 'delivery' && !(c.app || {}).delivery) throw new Error('Delivery isn’t offered to your store — pick up instead');
       const pr = priceLines(cid, c.level, nl), fl = orderFlags(c, pr.total);
       const auto = (c.app || {}).approve === false && !fl.length, now = new Date().toISOString();
       co.next_order = co.next_order || 1001;

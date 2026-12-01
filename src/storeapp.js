@@ -175,7 +175,8 @@ export function startStoreApp(root, db, opts) {
   function cartHtml() {
     const pr = priced(), ap = A.cat.store.app || {};
     if (!pr.lines.length) return '<div class="sacard"><b>Your cart is empty</b><p class="sm">Find items in Shop.</p><button class="sabtn amber big" data-tab="shop" data-guide="app-cart-shop">Shop</button></div>';
-    const hows = [ap.pickup !== false ? ['pickup', 'Pick up'] : null, ap.delivery ? ['delivery', 'Delivery' + (ap.day ? ' · ' + ap.day : '')] : null].filter(Boolean);
+    // Pick up is always offered (Moiz, Nov 30); delivery only when the wholesaler turns it on for this store.
+    const hows = [['pickup', 'Pick up'], ap.delivery ? ['delivery', 'Delivery' + (ap.day ? ' · ' + ap.day : '')] : null].filter(Boolean);
     if (!hows.some((h) => h[0] === A.cart.how)) A.cart.how = (hows[0] || ['pickup'])[0];
     const cats = Array.from(new Set(pr.lines.map((l) => l.category)));
     const st = { lic_need: A.cat.company.lic_need, remind_days: A.cat.company.remind_days };

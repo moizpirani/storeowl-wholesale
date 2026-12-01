@@ -167,8 +167,8 @@ export function makeOrders(X) {
     const side = '<div class="card oaside"><div class="cch"><b>For this store</b></div>' +
       (!on && S.list.length ? '<p class="sm"><span class="tag need">App turned off</span> Nobody at this store can sign in.</p>' : '') +
       opt('approve', 'Approve every order', 'Off: orders with nothing to check are approved by themselves', ap.approve !== false) +
-      opt('pickup', 'Pick up', 'They can pick orders up', ap.pickup !== false) +
-      opt('delivery', 'Delivery', 'They can ask for delivery', !!ap.delivery) +
+      '<p class="sm"><b>Pick up</b> is always offered.</p>' +
+      opt('delivery', 'Delivery', 'Your choice: they can ask for delivery', !!ap.delivery) +
       (ap.delivery ? '<label class="fld"><span>Delivery day</span><input class="inp" id="oa-day" placeholder="e.g. Monday" value="' + esc(ap.day || '') + '"' + (m ? '' : ' disabled') + ' data-guide="customers-app-delivery-day"></label>' : '') +
       '</div>';
     return form + '<div class="oagrid">' + people + side + '</div>';
