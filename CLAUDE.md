@@ -346,7 +346,8 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   the directory. Still to come: EDI C lines for added tax (Phase 8), Kentucky / Virginia layouts, tax owed at receiving for the TOB 552
   (Phase 7), pack-of-25 cigarettes. Tests: `db-taxes`, `ui-staterules`.
 - **Reports, round 1 = the Reports page + sales reports (built 2026-11-30, Moiz approved the pictures, then "Yes build reports page";
-  branch `reports-1`, NOT on test yet; schema section "Reports, part 1" not run on the test database yet):** menu **Reports** is now
+  ON TEST since 2026-11-30, Moiz: "put it on test"; migration `reports_part1_sales_2026_11_30` on the test database =
+  schema.sql section "Reports, part 1"):** menu **Reports** is now
   owners / managers only (`mgr: true`). `src/reports.js` (pure) = `PRESETS` / `presetRange` / `compareRange` / `compareText` (This month vs the
   same days last month, a whole month vs the month before, others vs the days just before, or the same time last year), `summary`, `byStore`
   (tags: "Stopped ordering" = bought before, nothing now, last order 2+ weeks ago; "Buying less" = down 25%+ over a week or longer), `stopped`
