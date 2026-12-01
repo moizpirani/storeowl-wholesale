@@ -274,7 +274,7 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   changed") and **Keep back for a category…**. `stock_list`: can_sell = on hand − set aside − kept back (never below 0); when off, kept_back = 0
   and amounts stay saved. The Counter can still sell kept-back stock; only the ordering app (Phase 5) uses Can sell. Tests: `db-stock`, `ui-stock`.
 - **Phase 5, parts 1–2 = the store ordering app (built 2026-11-30 / 12-01, Moiz approved the pictures, then "lets build it", "yes build it";
-  branch `phase5-app`, NOT on test yet; database sections "Phase 5, part 1" and "part 2" at the end of schema.sql, not run on the test database yet):**
+  ON TEST since 2026-11-30, Moiz: "Yes put it all on test" (parts 1–4); migrations `phase5_store_app_orders_2026_11_30` + `phase5_order_changes_rewards_2026_12_01` on the test database = schema.sql sections "Phase 5, part 1"–"part 4" (+ the newest `company_settings_set`). Stores can't sign in until Twilio is set up in Supabase Auth → Phone):**
   - **People at a store** = `store_people` (phone 10 digits, role owner | account | orders; the first person a wholesaler adds is the owner).
     Wholesaler: `store_people_list` / `store_person_put` / `store_person_remove` / `customer_app_set` (`customers.app` {on, approve, pickup,
     delivery, day}). Store side (signed in by phone; `_my_phone()` = jwt `phone`): `_store_me` checks the phone is on that store and the app is
@@ -310,8 +310,7 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     shows added lines (teal) and "The store added items after approval", delivery wording (Picked · out for delivery…, Delivered · complete at the
     Counter); Settings → Stock card **Ordering app** (exact counts, Show "Low" at N, Stop additions once Ready; owners). Edit / add use a separate
     list in the app (`A.edit`, the normal cart stays). Still to come: texts (Ready / Declined / Done), statements and tax reports in the app.
-  - **Part 4 = Rewards (built 2026-12-01, Moiz: "yes start with rewards"; the wholesaler decides everything; schema section "Phase 5, part 4", not
-    on the test database yet):** `src/rewards.js` = Settings → **Rewards** (owners change, managers look): on/off (off by default), what stores get
+  - **Part 4 = Rewards (built 2026-12-01, Moiz: "yes start with rewards"; the wholesaler decides everything; schema section "Phase 5, part 4", on test):** `src/rewards.js` = Settings → **Rewards** (owners change, managers look): on/off (off by default), what stores get
     (`type` pct = % off · off = $ off each carton / box · level = a better price level · credit = money back as store credit on the 1st), goal
     (dollars / cartons / orders in the last 30 or 90 days), 1–5 levels {name, min, rate} with Stores now, categories left out (`cats_out`,
     cigarettes out by default for state minimum price laws), moving up (by itself / I approve) and down (after 1 grace month / right away), show
