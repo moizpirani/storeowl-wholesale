@@ -52,9 +52,12 @@ export function startStoreApp(root, db, opts) {
 
   // Items in the shape the shared price rule wants: one price (this store's) at "level 1".
   const priceItems = () => (A.cat ? A.cat.items : []).map((it) => ({ id: it.id, name: it.name, category: it.category, unit: it.unit, break_group: it.break_group, photo_url: it.photo_url,
-    sizes: it.sizes.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc, upcs: z.upcs, prices: { 1: z.price }, breaks: z.breaks })) }));
+    sizes: it.sizes.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc, upcs: z.upcs, prices: { 1: z.price, 2: z.rprice == null ? z.price : z.rprice }, breaks: z.breaks })) }));
+  // The store's reward in the shape the price rule wants (a better price level = "level 2" above). The database has the final say
+  // (it also keeps prices above cost, which the app can't see).
+  const rew = () => { const r = A.cat && A.cat.reward && A.cat.reward.now; return r ? Object.assign({}, r, r.type === 'level' ? { rate: 2 } : {}) : null; };
   const cartLines = () => Object.keys(C().lines).filter((k) => C().lines[k] > 0).map((k) => ({ size_id: k, ordered: C().lines[k], shipped: C().lines[k] }));
-  const priced = () => priceSale(cartLines(), priceItems(), 1);
+  const priced = () => priceSale(cartLines(), priceItems(), 1, rew());
   const cartCount = () => cartLines().length;
   const sizeOf = (sid) => { for (const it of (A.cat ? A.cat.items : [])) for (const z of it.sizes) if (z.id === sid) return { it, z }; return null; };
   const canSeeAccount = () => A.acc && A.acc.role !== 'orders';
@@ -130,13 +133,29 @@ export function startStoreApp(root, db, opts) {
     const usual = usualOrder();
     const lp = lic();
     return (lp.length ? '<div class="sawarn"><b>' + esc(problemText(lp[0])) + '.</b> Your orders still go. Send the new one to ' + esc(A.acc.company) + '.</div>' : '') +
-      (usual.length ? '<div class="sacard"><b>Your usual order</b><p class="sm">' + usual.length + ' ' + plural('item', usual.length) + ' you buy most</p>' +
+      rewardCard() + (usual.length ? '<div class="sacard"><b>Your usual order</b><p class="sm">' + usual.length + ' ' + plural('item', usual.length) + ' you buy most</p>' +
         '<div class="sarow2"><button class="sabtn" id="sa-usual-see" data-guide="app-home-usual-look">Look it over</button><button class="sabtn amber" id="sa-usual" data-guide="app-home-usual-add">Add all to cart</button></div></div>'
         : '<div class="sacard"><b>Welcome, ' + esc(A.acc.name.split(' ')[0]) + '</b><p class="sm">Tap Shop to find items. Your usual order shows here after your first orders.</p>' +
           '<button class="sabtn amber big" data-tab="shop" data-guide="app-home-shop">Start shopping</button></div>') +
       '<div class="sacard"><div class="sahd"><b>Orders</b>' + ((A.orders || []).length ? '<button class="salink" id="sa-all" data-guide="app-home-all-orders">All ›</button>' : '') + '</div>' +
         (open.length ? open.map(orderRow).join('') : '<p class="sm">No open orders.</p>') + '</div>' +
       (canSeeAccount() && A.cat.owes != null ? '<div class="sacard"><span class="sm">You owe</span> <b>' + $(A.cat.owes) + '</b></div>' : '');
+  }
+  // "You're Gold · 3% off. Buy $640 more by Dec 31 to stay Gold."
+  function rewardCard() {
+    const R = A.cat && A.cat.reward; if (!R) return '';
+    const g = (v) => (R.goal === 'orders' ? Math.ceil(v) + ' more ' + (Math.ceil(v) === 1 ? 'order' : 'orders') : R.goal === 'cartons' ? Math.ceil(v) + ' more cartons or boxes' : $(Math.ceil(v)) + ' more');
+    const what = (l) => (R.type === 'pct' ? l.rate + '% off' : R.type === 'off' ? $(l.rate) + ' off each' : R.type === 'level' ? 'better prices' : l.rate + '% back as store credit');
+    const by = esc(shortDate(R.by));
+    const now = R.now, v = +R.value || 0;
+    let line = '', pct = 0;
+    if (now && !R.locked && R.stay != null && v < R.stay) { line = 'Buy <b>' + g(R.stay - v) + '</b> by ' + by + ' to stay ' + esc(now.name); pct = v / R.stay; }
+    else if (R.next) { line = 'Buy <b>' + g(+R.next.min - v) + '</b> to reach ' + esc(R.next.name) + ' · ' + esc(what(R.next)); pct = v / R.next.min; }
+    else if (now) { line = 'You’re at the top level'; pct = 1; }
+    const out = (R.cats_out || []).length ? '<small class="sm">Not on ' + esc(R.cats_out.map((k) => catName(k).toLowerCase()).join(', ')) + '</small>' : '';
+    return '<div class="sacard satier"><span class="satierh">Your rewards</span>' + (now ? '<b>' + esc(now.name) + ' · ' + esc(what(now)) + '</b>' : '<b>Buy more to start earning rewards</b>') + out +
+      (line ? '<div class="sabar"><i style="width:' + Math.max(4, Math.min(100, Math.round(pct * 100))) + '%"></i></div><p class="sm">' + line + '</p>' : '') +
+      (R.grace ? '<p class="sm sabadtx">This is your grace month — buy enough to keep your level.</p>' : '') + '</div>';
   }
   function orderRow(o) {
     const st = o.status === 'ready' && o.how === 'delivery' ? ['Out for delivery', 'ok'] : STATUS[o.status] || [o.status, 'grey'];
@@ -195,14 +214,15 @@ export function startStoreApp(root, db, opts) {
     const warn = Array.from(new Set(cats.flatMap((c) => saleWarnings(A.cat.store, c, st, todayIso(), A.cat.company.home).map((p) => problemText(p)))));
     const cig = pr.lines.filter((l) => l.category === 'cigarettes'), other = pr.lines.filter((l) => l.category !== 'cigarettes');
     const sum = (L) => L.reduce((t, l) => t + (l.total || 0), 0);
-    const lines = pr.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' · ' + $(l.unit_price) + (l.off ? ' (' + $(l.off) + ' off each)' : '') + '</small></span>' +
+    const lines = pr.lines.map((l) => '<div class="saitem"><span class="sanm"><b>' + esc(l.name) + '</b><small>' + esc(l.size) + ' · ' + $(l.unit_price) + (l.off ? ' (' + $(l.off) + ' off each' + (l.rew_name ? ' with ' + esc(l.rew_name) : '') + ')' : '') + '</small></span>' +
       '<span class="sapr"><b>' + $(l.total) + '</b>' + stepper(l.size_id, l.shipped) + '</span></div>').join('');
     return editBar() + (warn.length ? '<div class="sawarn"><b>' + esc(warn.join(' · ')) + '.</b> Your order still goes. Send the new one to ' + esc(A.acc.company) + '.</div>' : '') +
       (hows.length > 1 && !(ed && ed.mode === 'add') ? '<div class="saseg">' + hows.map(([k, t]) => '<button class="' + (C().how === k ? 'on' : '') + '" data-how="' + k + '" data-guide="app-cart-how">' + esc(t) + '</button>').join('') + '</div>' : '') +
       '<div class="sacard salist">' + lines + '</div>' +
       '<div class="sacard">' + (cig.length ? '<div class="satot"><span>Cigarettes · ' + cig.length + '</span><b>' + $(sum(cig)) + '</b></div>' : '') +
         (other.length ? '<div class="satot"><span>' + (cig.length ? 'Everything else' : 'Items') + ' · ' + other.length + '</span><b>' + $(sum(other)) + '</b></div>' : '') +
-        '<div class="satot big"><span>' + (ed && ed.mode === 'add' ? 'Adding' : 'Total') + '</span><b>' + $(pr.total) + '</b></div><p class="sm">Prices include tobacco taxes your wholesaler charges</p></div>' +
+        '<div class="satot big"><span>' + (ed && ed.mode === 'add' ? 'Adding' : 'Total') + '</span><b>' + $(pr.total) + '</b></div>' +
+        (pr.rewards > 0 ? '<p class="sm saok">You save ' + $(pr.rewards) + ' with ' + esc(A.cat.reward.now.name) + ' rewards</p>' : '') + '<p class="sm">Prices include tobacco taxes your wholesaler charges</p></div>' +
       (ed && ed.mode === 'add' ? '' : '<div class="sacard"><label class="safld"><span>Note to ' + esc(A.acc.company) + ' (if you need one)</span><textarea id="sa-note" rows="2" data-guide="app-cart-note">' + esc(C().note) + '</textarea></label></div>') +
       '<button class="sabtn amber big" id="sa-send" data-guide="app-cart-send"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Saving…' : ed ? (ed.mode === 'add' ? 'Add to order A-' + ed.no : 'Save changes · ' + $(pr.total)) : 'Send order · ' + $(pr.total)) + '</button>';
   }

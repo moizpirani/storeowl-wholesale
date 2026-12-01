@@ -2280,6 +2280,9 @@ begin
     if r <> 'owner' then raise exception 'only owners can change what the ordering app shows'; end if;
     if coalesce((p->'stock'->>'low')::int, 5) not between 0 and 999 then raise exception 'low can be 0 to 999'; end if;
     s := s || jsonb_build_object('stock', coalesce(before->'stock','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'stock') x(k, v) where k in ('exact','low','no_adds'))); end if;
+  if p ? 'rewards' then
+    if r <> 'owner' then raise exception 'only owners can change rewards'; end if;
+    s := s || jsonb_build_object('rewards', _rewards_ok(p->'rewards') || jsonb_strip_nulls(jsonb_build_object('lastrun', before->'rewards'->'lastrun'))); end if;
   if p ? 'app' then
     if r <> 'owner' then raise exception 'only owners can change how the ordering app looks'; end if;
     if coalesce(p->'app'->>'color','') !~ '^(#[0-9A-Fa-f]{6})?$' then raise exception 'pick a color'; end if;
@@ -3449,7 +3452,7 @@ begin
     else nl := coalesce(p->'lines','[]'::jsonb);
       if jsonb_array_length(nl) = 0 then raise exception 'an order needs at least one item'; end if;
     end if;
-    pr := _sale_price(p_company, c.level, nl);
+    pr := _sale_price(p_company, c.level, nl, _reward_for(c));
     update sales set lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, updated_at = now(),
       status = case when p_act = 'ready' then 'ready' else s.status end, ready_at = case when p_act = 'ready' then now() else ready_at end where id = s.id;
     perform _log(p_company, case when p_act = 'ready' then 'app order ready' else 'app order changed' end, jsonb_build_object('sale', s.id, 'order', s.order_no, 'customer', s.customer_id, 'total', pr->'total'));
@@ -3470,7 +3473,7 @@ begin
     into bl from jsonb_array_elements(new.lines) l where (l->>'ordered')::int > (l->>'shipped')::int;
   if jsonb_array_length(bl) > 0 then
     select * into c from customers where id = new.customer_id;
-    pr := _sale_price(new.company_id, c.level, bl);
+    pr := _sale_price(new.company_id, c.level, bl, _reward_for(c));
     insert into sales(company_id, customer_id, status, kind, source, by_name, how, lines, total, units, person_id, parent_id, order_no)
       values (new.company_id, new.customer_id, 'backorder', 'invoice', 'app', new.by_name, new.how, pr->'lines', (pr->>'total')::numeric, (pr->>'units')::int, new.person_id, new.id, new.order_no);
     perform _log(new.company_id, 'backorder made', jsonb_build_object('customer', new.customer_id, 'order', new.order_no, 'total', pr->'total'));
@@ -3510,7 +3513,7 @@ begin
     if act = 'complete' and r = 'staff' then raise exception 'send the credit for review: an owner or manager posts it'; end if;
     pr := _credit_price(p_company, cust.id, cust.level, p->'lines');
   else
-    pr := _sale_price(p_company, cust.level, p->'lines');
+    pr := _sale_price(p_company, cust.level, p->'lines', _reward_for(cust));
     if act = 'complete' and (pr->>'units')::int = 0 then raise exception 'nothing is shipped on this sale'; end if;
   end if;
   if act = 'review' and length(trim(coalesce(p->>'why',''))) = 0 then raise exception 'say what the manager should check'; end if;
@@ -3638,7 +3641,7 @@ begin
   if jsonb_array_length(nl) > 300 then raise exception 'that''s too many items for one order'; end if;
   if coalesce(p->>'how','pickup') not in ('pickup','delivery') then raise exception 'pick pickup or delivery'; end if;
   if p->>'how' = 'delivery' and not coalesce((c.app->>'delivery')::boolean, false) then raise exception 'delivery isn''t offered to your store — pick up instead'; end if;
-  pr := _sale_price(p_company, c.level, nl);
+  pr := _sale_price(p_company, c.level, nl, _reward_for(c));
   fl := _order_flags(c, (pr->>'total')::numeric);
   auto := coalesce((c.app->>'approve')::boolean, true) = false and jsonb_array_length(fl) = 0;
   update companies set next_order = next_order + 1 where id = p_company returning next_order - 1 into num;
@@ -3766,7 +3769,7 @@ begin
     into nl from jsonb_array_elements(coalesce(p->'lines','[]'::jsonb)) x where coalesce((x->>'qty')::int, 0) > 0;
   if jsonb_array_length(nl) = 0 then raise exception 'to take everything off, cancel the order'; end if;
   if coalesce(p->>'how', s.how) = 'delivery' and not coalesce((c.app->>'delivery')::boolean, false) then raise exception 'delivery isn''t offered to your store — pick up instead'; end if;
-  pr := _sale_price(p_company, c.level, nl);
+  pr := _sale_price(p_company, c.level, nl, _reward_for(c));
   update sales set lines = pr->'lines', total = (pr->>'total')::numeric, units = (pr->>'units')::int, flags = _order_flags(c, (pr->>'total')::numeric),
     how = coalesce(nullif(p->>'how',''), how), note = case when p ? 'note' then left(trim(coalesce(p->>'note','')), 300) else note end, updated_at = now()
     where id = s.id returning * into s;
@@ -3803,7 +3806,7 @@ begin
     select sid, sum(ord) ord, sum(shp) shp, min(first) first from (
       select l->>'size_id' sid, (l->>'ordered')::int ord, (l->>'shipped')::int shp, n first from jsonb_array_elements(s.lines) with ordinality t(l, n)
       union all select x->>'size_id', (x->>'qty')::int, (x->>'qty')::int, 1000 + n from jsonb_array_elements(a) with ordinality t(x, n)) u group by sid) g;
-  pr := _sale_price(p_company, c.level, nl);
+  pr := _sale_price(p_company, c.level, nl, _reward_for(c));
   fl := _order_flags(c, (pr->>'total')::numeric);
   newflag := exists (select 1 from jsonb_array_elements(fl) f where not exists (select 1 from jsonb_array_elements(s.flags) o where o->>'k' = f->>'k'));
   st := case when newflag then 'ordered' when s.status = 'ready' then 'held' else s.status end;
@@ -3862,3 +3865,274 @@ revoke execute on function app_order_edit(uuid,uuid,uuid,jsonb), app_order_cance
 grant execute on function app_order_edit(uuid,uuid,uuid,jsonb), app_order_cancel(uuid,uuid,uuid), app_order_add(uuid,uuid,uuid,jsonb),
   app_invoices(uuid,uuid), app_invoice(uuid,uuid,uuid) to authenticated;
 revoke execute on function _store_order(uuid,uuid,uuid,store_people), _app_changed() from public, anon, authenticated;
+
+-- =====================================================================
+-- Phase 5, part 4 (2026-12-01): Rewards for stores that buy regularly. All the wholesaler's choice (Moiz): Settings →
+-- Rewards, owners only, off until turned on. settings.rewards = {on, type: pct | off | level | credit, goal: dollars | cartons
+-- | orders, days: 30 | 90, levels: [{name, min, rate}] (1–5, goals going up), cats_out: [categories that don't count and get
+-- no discount; cigarettes to start], up: auto | approve, down: grace | now, show: bool (in the app), lastrun: 'YYYY-MM'}.
+--   pct = rate % off · off = $ rate off each carton / box · level = buys at price level <rate> · credit = rate % of last
+--   month's buying back as store credit on the 1st (a credit memo).
+-- customers.reward = {level (index), lock (index), out (bool), grace, pending (index waiting for the owner), value, at}.
+-- A reward never takes a price below cost. Levels update on the 1st (daily job), or when an owner taps "Work out levels now".
+-- =====================================================================
+alter table customers add column if not exists reward jsonb not null default '{}'::jsonb;
+
+create or replace function _rewards_ok(r jsonb) returns jsonb language plpgsql immutable as $$
+declare l jsonb; i int := 0; prevmin numeric := 0; prevrate numeric := -1; t text := coalesce(r->>'type', 'pct');
+begin
+  if t not in ('pct','off','level','credit') then raise exception 'pick what stores get'; end if;
+  if coalesce(r->>'goal','dollars') not in ('dollars','cartons','orders') then raise exception 'pick what the goal counts'; end if;
+  if coalesce((r->>'days')::int, 30) not in (30, 90) then raise exception 'the goal is over 30 or 90 days'; end if;
+  if coalesce(r->>'up','auto') not in ('auto','approve') or coalesce(r->>'down','grace') not in ('grace','now') then raise exception 'pick how stores move up and down'; end if;
+  if jsonb_typeof(coalesce(r->'levels','[]'::jsonb)) <> 'array' or jsonb_array_length(coalesce(r->'levels','[]'::jsonb)) not between 1 and 5 then raise exception 'have 1 to 5 levels'; end if;
+  for l in select * from jsonb_array_elements(r->'levels') loop
+    i := i + 1;
+    if length(trim(coalesce(l->>'name',''))) = 0 or length(l->>'name') > 20 then raise exception 'give level % a short name', i; end if;
+    if _num(l->'min') is null or _num(l->'min') <= prevmin then raise exception 'each level''s goal must be more than the one before'; end if;
+    if _num(l->'rate') is null or _num(l->'rate') <= 0 then raise exception 'give % a reward', l->>'name'; end if;
+    if t in ('pct','credit') and _num(l->'rate') > 25 then raise exception '% off can be at most 25%%', l->>'name'; end if;
+    if t = 'level' and _num(l->'rate') <> trunc(_num(l->'rate')) then raise exception 'pick a price level for %', l->>'name'; end if;
+    if t <> 'level' and _num(l->'rate') < prevrate then raise exception 'a higher level can''t get less than the one before'; end if;
+    prevmin := _num(l->'min'); prevrate := _num(l->'rate');
+  end loop;
+  return jsonb_build_object('on', coalesce((r->>'on')::boolean, false), 'type', t, 'goal', coalesce(r->>'goal','dollars'), 'days', coalesce((r->>'days')::int, 30),
+    'levels', (select jsonb_agg(jsonb_build_object('name', trim(x->>'name'), 'min', _num(x->'min'), 'rate', _num(x->'rate')) order by n) from jsonb_array_elements(r->'levels') with ordinality t(x, n)),
+    'cats_out', coalesce(r->'cats_out', '["cigarettes"]'::jsonb), 'up', coalesce(r->>'up','auto'), 'down', coalesce(r->>'down','grace'),
+    'show', coalesce((r->>'show')::boolean, true));
+end $$;
+
+-- The reward a store gets right now, or null.
+create or replace function _reward_for(c customers) returns jsonb language sql stable security definer set search_path = public as $$
+  select case when coalesce((r->>'on')::boolean, false) and not coalesce((c.reward->>'out')::boolean, false) and idx is not null and r->'levels'->idx is not null
+    then jsonb_build_object('name', r->'levels'->idx->>'name', 'type', r->>'type', 'rate', _num(r->'levels'->idx->'rate'), 'cats_out', coalesce(r->'cats_out','[]'::jsonb), 'idx', idx) end
+  from (select co.settings->'rewards' r, coalesce((c.reward->>'lock')::int, (c.reward->>'level')::int) idx from companies co where co.id = c.company_id) x $$;
+
+-- Prices with the reward: % off or $ off after quantity breaks, or a better price level; never below cost; not on categories left out.
+-- Lines carry off (all money off each, breaks + reward), rew (the reward part) and rew_name.
+create or replace function _sale_price(p_company uuid, p_level int, p_lines jsonb, p_rew jsonb) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare r jsonb; n_in int; nsell text; rt text := p_rew->>'type'; rr numeric := _num(p_rew->'rate'); outc jsonb := coalesce(p_rew->'cats_out', '[]'::jsonb);
+begin
+  n_in := jsonb_array_length(coalesce(p_lines, '[]'::jsonb));
+  select i.name || ' (' || z.name || ')' into nsell from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) t(x)
+    join item_sizes z on z.id = (t.x->>'size_id')::uuid and z.company_id = p_company join items i on i.id = z.item_id
+    where not z.sells limit 1;
+  if nsell is not null then raise exception '% isn''t a size you sell (it''s only the store''s barcode)', nsell; end if;
+  with l as (
+    select t.ord, (t.x->>'size_id')::uuid sid,
+      greatest(coalesce((t.x->>'ordered')::int, 0), 0) ordered, greatest(coalesce((t.x->>'shipped')::int, 0), 0) shipped
+    from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) with ordinality t(x, ord)),
+  j as (
+    select l.*, z.name zname, z.n zn, z.upc, z.prices, z.breaks, z.cost, i.id iid, i.name iname, i.category, i.unit, i.item_no,
+      coalesce((select y.upc from item_sizes y where y.item_id = i.id and y.n = 1 and y.upc <> '' order by y.pos limit 1), '') single_upc,
+      case when trim(i.break_group) <> '' then 'g:' || lower(trim(i.break_group)) || '|' || lower(trim(z.name)) else 's:' || z.id::text end gk
+    from l join item_sizes z on z.id = l.sid and z.company_id = p_company join items i on i.id = z.item_id),
+  g as (select gk, sum(shipped) gq from j group by gk),
+  p as (
+    select j.*, g.gq, _num(j.prices -> (p_level::text)) price,
+      coalesce((select max(_num(b->'off')) from jsonb_array_elements(j.breaks) b where (b->>'min')::int <= g.gq), 0) off,
+      (rt is not null and rt <> 'credit' and not (outc ? j.category)) rok
+    from j join g using (gk)),
+  b as (select p.*, round(p.price - p.off, 2) after_break from p),
+  w as (select b.*, case when not b.rok or b.price is null then 0
+      when rt = 'pct' then round(b.after_break * rr / 100, 2)
+      when rt = 'off' then rr
+      when rt = 'level' then greatest(b.price - coalesce(_num(b.prices -> (rr::int::text)), b.price), 0)
+      else 0 end want from b),
+  q as (select w.*, least(w.want, greatest(w.after_break - coalesce(w.cost, 0), 0)) rew from w),
+  q2 as (select q.*, round(q.after_break - q.rew, 2) unit_price from q)
+  select jsonb_build_object(
+    'lines', coalesce(jsonb_agg(jsonb_build_object('size_id', sid, 'item_id', iid, 'name', iname, 'size', zname, 'n', zn, 'unit_name', unit, 'upc', upc, 'item_no', item_no, 'single_upc', single_upc,
+      'category', category, 'ordered', ordered, 'shipped', shipped, 'price', price, 'off', round(off + rew, 2), 'rew', rew, 'rew_name', case when rew > 0 then p_rew->>'name' end,
+      'unit_price', unit_price, 'total', round(unit_price * shipped, 2), 'group_qty', gq) order by ord), '[]'::jsonb),
+    'total', coalesce(sum(round(unit_price * shipped, 2)), 0), 'units', coalesce(sum(shipped), 0), 'n', count(*),
+    'rewards', coalesce(sum(round(rew * shipped, 2)), 0),
+    'noprice', (select iname || ' (' || zname || ')' from q2 q3 where q3.price is null limit 1))
+  into r from q2;
+  if (r->>'n')::int <> n_in then raise exception 'an item on this sale isn''t in your list any more'; end if;
+  if r->>'noprice' is not null then raise exception '% has no price for this customer''s level', r->>'noprice'; end if;
+  return r;
+end $$;
+-- The old 3-argument call = no reward.
+create or replace function _sale_price(p_company uuid, p_level int, p_lines jsonb) returns jsonb
+language sql stable security definer set search_path = public as $$ select _sale_price(p_company, p_level, p_lines, null::jsonb) $$;
+
+-- What a store bought in the categories that count, between two dates: dollars (credits taken off), cartons / boxes, or orders.
+create or replace function _rewards_value(c customers, r jsonb, p_from date, p_to date) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(case coalesce(r->>'goal','dollars')
+    when 'orders' then (select count(*) from sales s where s.customer_id = c.id and s.status = 'posted' and s.kind = 'invoice' and s.invoice_date between p_from and p_to)::numeric
+    else (select sum(case when r->>'goal' = 'cartons' then (l->>'shipped')::numeric else (l->>'total')::numeric end)
+      from sales s, jsonb_array_elements(s.lines) l
+      where s.customer_id = c.id and s.status = 'posted' and s.invoice_date between p_from and p_to
+        and coalesce(l->>'category','') not in ('credit','') and not (coalesce(r->'cats_out','[]'::jsonb) ? (l->>'category'))) end, 0) $$;
+
+-- Work out every store's level. p_mode: 'month' (the 1st: store-credit rewards are paid, grace months count) or 'now' (an owner
+-- tapped it: no credit is paid). Returns a summary.
+create or replace function _rewards_eval(p_company uuid, p_mode text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare co companies; r jsonb; c customers; v numeric; q int; cur int; rw jsonb; nl int := 0; up int := 0; dn int := 0; gr int := 0; pend int := 0; cred int := 0; credt numeric := 0;
+  lv jsonb; amt numeric; num int; lm_from date := (date_trunc('month', current_date) - interval '1 month')::date; lm_to date := (date_trunc('month', current_date) - interval '1 day')::date; i int;
+begin
+  select * into co from companies where id = p_company;
+  r := co.settings->'rewards';
+  if not coalesce((r->>'on')::boolean, false) then raise exception 'rewards are off'; end if;
+  nl := jsonb_array_length(r->'levels');
+  for c in select * from customers where company_id = p_company and active loop
+    rw := c.reward;
+    if coalesce((rw->>'out')::boolean, false) then continue; end if;
+    cur := (rw->>'level')::int;
+    -- Store credit for last month, at the level the store had (or is locked at).
+    if p_mode = 'month' and r->>'type' = 'credit' and coalesce((rw->>'lock')::int, cur) is not null then
+      lv := r->'levels'->coalesce((rw->>'lock')::int, cur);
+      amt := round(_rewards_value(c, r || '{"goal":"dollars"}'::jsonb, lm_from, lm_to) * _num(lv->'rate') / 100, 2);
+      if lv is not null and amt >= 0.01 then
+        update companies set next_invoice = next_invoice + 1 where id = p_company returning next_invoice - 1 into num;
+        insert into sales(company_id, customer_id, status, kind, number, by_name, lines, total, units, posted_at, posted_by, invoice_date)
+          values (p_company, c.id, 'posted', 'credit', num, 'StoreOwl (rewards)',
+            jsonb_build_array(jsonb_build_object('other', true, 'size_id', null, 'item_id', null, 'name', left('Rewards · ' || (lv->>'name') || ' · ' || to_char(lm_from, 'FMMonth YYYY'), 80),
+              'size', '', 'n', 1, 'unit_name', '', 'upc', '', 'item_no', '', 'single_upc', '', 'category', 'credit', 'ordered', -1, 'shipped', -1, 'qty', 1,
+              'price', amt, 'off', 0, 'unit_price', amt, 'total', -amt, 'reason', 'other', 'from', 'other')),
+            -amt, -1, now(), 'StoreOwl (rewards)', current_date);
+        perform _log(p_company, 'rewards credit', jsonb_build_object('customer', c.id, 'number', num, 'amount', amt, 'level', lv->>'name'));
+        cred := cred + 1; credt := credt + amt;
+      end if;
+    end if;
+    -- The 1st: the last N days up to yesterday. "Now": up to today.
+    v := case when p_mode = 'month' then _rewards_value(c, r, current_date - coalesce((r->>'days')::int, 30), current_date - 1)
+      else _rewards_value(c, r, current_date - coalesce((r->>'days')::int, 30) + 1, current_date) end;
+    q := null;
+    for i in 0 .. nl - 1 loop if v >= _num(r->'levels'->i->'min') then q := i; end if; end loop;
+    if q is not null and (cur is null or q > cur) then
+      if r->>'up' = 'approve' then rw := rw || jsonb_build_object('pending', q); pend := pend + 1;
+      else rw := rw || jsonb_build_object('level', q, 'grace', false) - 'pending'; up := up + 1; end if;
+    elsif cur is not null and (q is null or q < cur) then
+      if p_mode = 'month' and r->>'down' = 'grace' and not coalesce((rw->>'grace')::boolean, false) then rw := rw || '{"grace": true}'::jsonb; gr := gr + 1;
+      elsif p_mode = 'month' or r->>'down' = 'now' then rw := rw || jsonb_build_object('level', q, 'grace', false) - 'pending'; dn := dn + 1; end if;
+    else rw := rw || '{"grace": false}'::jsonb - 'pending';
+    end if;
+    rw := rw || jsonb_build_object('value', v, 'at', now());
+    if (rw->>'level') is distinct from (c.reward->>'level') then
+      perform _log(p_company, 'rewards level changed', jsonb_build_object('customer', c.id, 'from', r->'levels'->((c.reward->>'level')::int)->>'name', 'to', r->'levels'->((rw->>'level')::int)->>'name', 'value', v));
+    end if;
+    update customers set reward = rw where id = c.id;
+  end loop;
+  if p_mode = 'month' then update companies set settings = jsonb_set(settings, '{rewards,lastrun}', to_jsonb(to_char(current_date, 'YYYY-MM'))) where id = p_company; end if;
+  return jsonb_build_object('up', up, 'down', dn, 'grace', gr, 'pending', pend, 'credits', cred, 'credit_total', credt);
+end $$;
+
+-- Owners: "Work out levels now".
+create or replace function rewards_run(p_company uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare res jsonb;
+begin
+  perform _need(p_company, 'owner');
+  res := _rewards_eval(p_company, 'now');
+  perform _log(p_company, 'rewards worked out', res);
+  return res;
+end $$;
+
+-- The daily job: on or after the 1st, once a month, for every company with rewards on.
+create or replace function rewards_auto() returns int
+language plpgsql security definer set search_path = public as $$
+declare co companies; n int := 0;
+begin
+  for co in select * from companies where coalesce((settings->'rewards'->>'on')::boolean, false)
+    and coalesce(settings->'rewards'->>'lastrun', '') <> to_char(current_date, 'YYYY-MM') loop
+    perform _rewards_eval(co.id, 'month'); n := n + 1;
+  end loop;
+  return n;
+end $$;
+do $do$ begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule('storeowl-rewards', '10 13 * * *', $c$ select rewards_auto() $c$);
+  end if;
+end $do$;
+
+-- Owners: lock a store at a level (null = no lock), leave it out, or approve a move up.
+create or replace function customer_reward_set(p_company uuid, p_customer uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c customers; rw jsonb; nl int;
+begin
+  perform _need(p_company, 'owner');
+  select * into c from customers where id = p_customer and company_id = p_company for update;
+  if c.id is null then raise exception 'customer not found'; end if;
+  nl := coalesce(jsonb_array_length((select settings->'rewards'->'levels' from companies where id = p_company)), 0);
+  rw := c.reward;
+  if p ? 'lock' then
+    if p->'lock' = 'null'::jsonb then rw := rw - 'lock';
+    elsif (p->>'lock')::int not between 0 and nl - 1 then raise exception 'pick a level';
+    else rw := rw || jsonb_build_object('lock', (p->>'lock')::int); end if;
+  end if;
+  if p ? 'out' then rw := rw || jsonb_build_object('out', coalesce((p->>'out')::boolean, false)); end if;
+  if coalesce((p->>'approve')::boolean, false) then
+    if rw->>'pending' is null then raise exception 'nothing is waiting'; end if;
+    rw := rw || jsonb_build_object('level', (rw->>'pending')::int, 'grace', false) - 'pending';
+  end if;
+  update customers set reward = rw where id = c.id;
+  perform _log(p_company, 'customer rewards changed', jsonb_build_object('customer', c.id, 'before', c.reward, 'after', rw));
+  return rw;
+end $$;
+
+-- Settings → Rewards: how many stores are at each level, who's waiting for the owner, who's close to moving.
+create or replace function rewards_info(p_company uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare r jsonb;
+begin
+  perform _need(p_company, 'manager');
+  select settings->'rewards' into r from companies where id = p_company;
+  return jsonb_build_object(
+    'counts', coalesce((select jsonb_object_agg(k, n) from (select coalesce(reward->>'lock', reward->>'level', 'none') k, count(*) n from customers
+      where company_id = p_company and active and not coalesce((reward->>'out')::boolean, false) group by 1) x), '{}'::jsonb),
+    'pending', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'from', reward->'level', 'to', reward->'pending')) from customers
+      where company_id = p_company and active and reward ? 'pending'), '[]'::jsonb),
+    'out', (select count(*) from customers where company_id = p_company and active and coalesce((reward->>'out')::boolean, false)),
+    'lastrun', r->>'lastrun');
+end $$;
+
+revoke execute on function rewards_run(uuid), customer_reward_set(uuid,uuid,jsonb), rewards_info(uuid) from public, anon;
+grant execute on function rewards_run(uuid), customer_reward_set(uuid,uuid,jsonb), rewards_info(uuid) to authenticated;
+revoke execute on function _rewards_ok(jsonb), _reward_for(customers), _sale_price(uuid,int,jsonb,jsonb), _rewards_value(customers,jsonb,date,date),
+  _rewards_eval(uuid,text), rewards_auto() from public, anon, authenticated;
+
+-- app_catalog now carries the store's reward (see Phase 5, part 4).
+create or replace function app_catalog(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); c customers; co companies; st jsonb; exact boolean; low int; rw jsonb; rr jsonb; prog jsonb; v numeric; idx int; nx jsonb;
+begin
+  select * into c from customers where id = p_customer;
+  select * into co from companies where id = p_company;
+  exact := coalesce((co.settings->'stock'->>'exact')::boolean, false);
+  low := coalesce((co.settings->'stock'->>'low')::int, 5);
+  select coalesce(jsonb_object_agg(x->>'item_id', x->'can_sell'), '{}'::jsonb) into st from jsonb_array_elements(_stock_raw(p_company)) x;
+  -- Rewards: what this store gets now, and how close it is (shown only when the wholesaler shows rewards in the app).
+  rw := _reward_for(c); rr := co.settings->'rewards';
+  if coalesce((rr->>'on')::boolean, false) and coalesce((rr->>'show')::boolean, true) and not coalesce((c.reward->>'out')::boolean, false) then
+    v := _rewards_value(c, rr, current_date - coalesce((rr->>'days')::int, 30), current_date);
+    idx := coalesce((c.reward->>'lock')::int, (c.reward->>'level')::int);
+    nx := (select x from jsonb_array_elements(rr->'levels') with ordinality t(x, n) where (n - 1) > coalesce(idx, -1) order by n limit 1);
+    prog := jsonb_build_object('type', rr->>'type', 'goal', rr->>'goal', 'days', rr->'days', 'cats_out', rr->'cats_out', 'levels', rr->'levels',
+      'now', rw, 'value', v, 'locked', c.reward ? 'lock', 'grace', coalesce((c.reward->>'grace')::boolean, false),
+      'stay', case when idx is not null then _num(rr->'levels'->idx->'min') end, 'next', nx, 'by', (date_trunc('month', current_date) + interval '1 month - 1 day')::date);
+  end if;
+  return jsonb_build_object(
+    'store', jsonb_build_object('name', c.name, 'store_no', c.store_no, 'state', c.state, 'terms', c.terms, 'app', c.app, 'licenses',
+      coalesce((select jsonb_agg(jsonb_build_object('kind', l.kind, 'number', l.number, 'expires', l.expires)) from customer_licenses l where l.customer_id = c.id), '[]'::jsonb),
+      'tobacco', c.tobacco),
+    'me', _person_json(sp), 'reward', prog,
+    'owes', case when sp.role <> 'orders' then _owes_now(c.id) end,
+    'company', jsonb_build_object('name', co.name, 'phone', co.phone, 'home', (select state from company_states where company_id = co.id and is_home), 'lic_need', co.settings->'lic_need', 'remind_days', co.settings->'remind_days', 'exact', exact, 'no_adds', coalesce((co.settings->'stock'->>'no_adds')::boolean, false)),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'category', i.category, 'photo', i.photo, 'unit', i.unit,
+        'stock', case when exact then floor(coalesce((st->>(i.id::text))::numeric, 0) / greatest(ms.n, 1)) end,
+        'tag', case when coalesce((st->>(i.id::text))::numeric, 0) <= 0 then 'out' when coalesce((st->>(i.id::text))::numeric, 0) <= low * greatest(ms.n, 1) then 'low' else 'in' end,
+        'sizes', (select jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n, 'upc', z.upc, 'upcs', coalesce((select jsonb_agg(u.upc) from size_upcs u where u.size_id = z.id), '[]'::jsonb),
+            'price', _num(z.prices -> (c.level::text)), 'breaks', z.breaks,
+            'rprice', case when rw->>'type' = 'level' then _num(z.prices -> ((rw->>'rate')::numeric::int::text)) end) order by z.pos, z.n)
+          from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null),
+        'single', coalesce((select y.upc from item_sizes y where y.item_id = i.id and y.n = 1 and y.upc <> '' limit 1), ''),
+        'break_group', i.break_group) order by i.category, lower(i.name))
+      from items i
+      join lateral (select z.n from item_sizes z where z.item_id = i.id and z.sells order by z.pos, z.n limit 1) ms on true
+      where i.company_id = p_company and i.active
+        and exists (select 1 from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null)), '[]'::jsonb));
+end $$;

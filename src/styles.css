@@ -669,3 +669,15 @@ tr.odadd td{background:#EEF8F6}
 .odaddt{color:var(--teal);font-weight:600}
 .odaddbar{background:#EEF8F6;border:1px solid #BFE3DC;border-radius:9px;padding:8px 10px;color:var(--ink)}
 .ssnum{max-width:340px}.ssnum .inp{width:90px}.ssnum small{display:block;color:var(--muted);font-size:12.5px;margin-top:4px}
+/* Settings → Rewards */
+.rwgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.rwgrid .card h2{font-size:16px;margin:0 0 10px}
+.rwname{width:120px}.rwnum{width:90px}
+.rwgoal{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}.rwgoal .inp{width:auto}
+.rwcats{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:8px}
+.rwcats button{font:inherit;font-size:13px;border:1px solid var(--line2);border-radius:8px;padding:6px 10px;background:#fff;cursor:pointer}
+.rwcats button.x{background:#EEF1F4;color:var(--muted);text-decoration:line-through}
+.rwadd{margin-top:10px}
+@media (max-width:1000px){.rwgrid{grid-template-columns:1fr}}
+.rwrate{white-space:nowrap}.rwrate>*{vertical-align:middle}.rwrate .sm{display:inline;margin-left:6px}.rwrate .inp.rwnum{display:inline-block!important;width:70px!important}
+.rwrate .inp{display:inline-block;width:70px}.rwgoal select.inp{display:inline-block}

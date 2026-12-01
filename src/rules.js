@@ -263,7 +263,8 @@ export function breaksCheck(z) {
 // ---------- Sales (Counter) ----------
 // Prices a sale the same way the database does. lines = [{size_id, ordered, shipped}], level = the customer's price level.
 // Quantity breaks count every line of the same size, and of items in the same "count together" group (by size name).
-export function priceSale(lines, items, level) {
+// rew = the store's reward ({name, type: pct | off | level | credit, rate, cats_out}) or nothing — same as the database's _sale_price.
+export function priceSale(lines, items, level, rew) {
   const ix = {};
   (items || []).forEach((it) => (it.sizes || []).forEach((z) => { ix[z.id] = { it, z }; }));
   const key = (it, z) => ((it.break_group || '').trim() ? 'g:' + it.break_group.trim().toLowerCase() + '|' + z.name.trim().toLowerCase() : 's:' + z.id);
@@ -275,17 +276,64 @@ export function priceSale(lines, items, level) {
     if (!f) return Object.assign({}, l, { missing: 'gone' });
     const { it, z } = f, k = key(it, z), q = gq[k] || 0;
     const price = z.prices && z.prices[level] != null ? +z.prices[level] : null;
-    const off = breakOff(z.breaks, q);
-    const unit = price == null ? null : Math.round((price - off) * 100) / 100;
+    const bk = breakOff(z.breaks, q);
+    const after = price == null ? null : Math.round((price - bk) * 100) / 100;
+    const rw = after == null ? 0 : rewardOff(rew, it.category, price, after, z);
+    const unit = after == null ? null : Math.round((after - rw) * 100) / 100;
+    const off = Math.round((bk + rw) * 100) / 100;
     const sh = +l.shipped || 0, tot = unit == null ? null : Math.round(unit * sh * 100) / 100;
     if (tot != null) total += tot;
     count += sh;
     return { size_id: z.id, item_id: it.id, name: it.name, size: z.name, n: z.n, unit_name: it.unit, upc: z.upc, category: it.category, photo_url: it.photo_url || '',
       item_no: it.item_no || '', single_upc: singleUpc(it),
-      sizes: sellSizes(it).map((y) => ({ id: y.id, name: y.name })), ordered: +l.ordered || 0, shipped: sh, price, off, unit_price: unit, total: tot,
+      sizes: sellSizes(it).map((y) => ({ id: y.id, name: y.name })), ordered: +l.ordered || 0, shipped: sh, price, off, rew: rw, rew_name: rw > 0 ? rew.name : null, unit_price: unit, total: tot,
       group_qty: q, group: (it.break_group || '').trim(), missing: !sells(z) ? 'notsold' : price == null ? 'price' : '' };
   });
-  return { lines: out, total: Math.round(total * 100) / 100, count };
+  return { lines: out, total: Math.round(total * 100) / 100, count, rewards: Math.round(out.reduce((t, l) => t + (l.rew || 0) * (l.shipped || 0), 0) * 100) / 100 };
+}
+// Money off each for a reward: % off or $ off after breaks, or a better price level; never below cost; not on left-out categories.
+export function rewardOff(rew, category, price, after, z) {
+  if (!rew || rew.type === 'credit' || (rew.cats_out || []).includes(category)) return 0;
+  let want = 0;
+  if (rew.type === 'pct') want = Math.round(after * rew.rate) / 100;
+  else if (rew.type === 'off') want = +rew.rate;
+  else if (rew.type === 'level') { const lp = z.prices && z.prices[rew.rate] != null ? +z.prices[rew.rate] : price; want = Math.max(price - lp, 0); }
+  const cap = Math.max(after - (z.cost == null ? 0 : +z.cost), 0);
+  return Math.round(Math.min(want, cap) * 100) / 100;
+}
+// The reward a customer gets now (same as the database's _reward_for), or null.
+export function rewardFor(c, settings) {
+  const r = (settings || {}).rewards || {}, rw = (c && c.reward) || {};
+  if (!r.on || rw.out) return null;
+  const idx = rw.lock != null ? rw.lock : rw.level;
+  const lv = idx != null && (r.levels || [])[idx];
+  return lv ? { name: lv.name, type: r.type, rate: +lv.rate, cats_out: r.cats_out || [], idx } : null;
+}
+export const REWARD_TYPES = [['pct', '% off', 'e.g. Gold = 3% off every item it covers'], ['off', '$ off each carton or box', 'e.g. Gold = $0.25 off each carton'],
+  ['level', 'A better price level', 'e.g. Gold stores buy at your Level 2 prices'], ['credit', 'Money back as store credit', 'e.g. Gold = 2% of last month’s buying, added on the 1st']];
+// "3% off", "$0.25 off each", "Level 2 prices", "2% back"
+export function rewardText(type, rate, levelName) {
+  if (type === 'pct') return rate + '% off';
+  if (type === 'off') return dollars(rate) + ' off each';
+  if (type === 'level') return (levelName || 'Level ' + rate) + ' prices';
+  return rate + '% back as store credit';
+}
+// Settings check, same as the database's _rewards_ok. Returns '' or the problem.
+export function rewardsCheck(r) {
+  const L = r.levels || [];
+  if (L.length < 1 || L.length > 5) return 'Have 1 to 5 levels';
+  let pm = 0, pr = -1;
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i], mn = Number(l.min), rt = Number(l.rate);
+    if (!String(l.name || '').trim() || String(l.name).length > 20) return 'Give level ' + (i + 1) + ' a short name';
+    if (!(mn > pm)) return 'Each level’s goal must be more than the one before';
+    if (!(rt > 0)) return 'Give ' + l.name + ' a reward';
+    if (['pct', 'credit'].includes(r.type) && rt > 25) return l.name + ': % off can be at most 25%';
+    if (r.type === 'level' && rt !== Math.trunc(rt)) return 'Pick a price level for ' + l.name;
+    if (r.type !== 'level' && rt < pr) return 'A higher level can’t get less than the one before';
+    pm = mn; pr = rt;
+  }
+  return '';
 }
 // Plain-words problem with a sale before it's saved, or ''.
 export function saleCheck(sale) {

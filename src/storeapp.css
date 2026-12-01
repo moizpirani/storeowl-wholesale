@@ -73,3 +73,7 @@ button,input,textarea{font:inherit;color:inherit}
 .saedit{display:flex;align-items:center;gap:10px;background:#FFF6DB;border:1px solid #F3D57A;border-radius:12px;padding:10px 12px;margin:0 0 12px}
 .saedit span{flex:1}.saedit b{display:block;font-size:14.5px}.saedit small{color:var(--muted);font-size:12.5px}
 .saadd{color:var(--teal);font-weight:700}
+.satier{background:linear-gradient(135deg,#FFF6DB,#fff);border-color:#F3D57A}
+.satierh{display:block;font-size:12px;font-weight:800;color:#8A5A00;letter-spacing:.03em;text-transform:uppercase}
+.satier > b{display:block;font-size:17px;margin-top:2px}.satier > small{display:block}
+.sabar{height:9px;background:#EEE6CC;border-radius:6px;margin:10px 0 4px;overflow:hidden}.sabar i{display:block;height:100%;background:var(--amber)}

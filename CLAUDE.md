@@ -310,3 +310,15 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     shows added lines (teal) and "The store added items after approval", delivery wording (Picked · out for delivery…, Delivered · complete at the
     Counter); Settings → Stock card **Ordering app** (exact counts, Show "Low" at N, Stop additions once Ready; owners). Edit / add use a separate
     list in the app (`A.edit`, the normal cart stays). Still to come: texts (Ready / Declined / Done), statements and tax reports in the app.
+  - **Part 4 = Rewards (built 2026-12-01, Moiz: "yes start with rewards"; the wholesaler decides everything; schema section "Phase 5, part 4", not
+    on the test database yet):** `src/rewards.js` = Settings → **Rewards** (owners change, managers look): on/off (off by default), what stores get
+    (`type` pct = % off · off = $ off each carton / box · level = a better price level · credit = money back as store credit on the 1st), goal
+    (dollars / cartons / orders in the last 30 or 90 days), 1–5 levels {name, min, rate} with Stores now, categories left out (`cats_out`,
+    cigarettes out by default for state minimum price laws), moving up (by itself / I approve) and down (after 1 grace month / right away), show
+    in the app; Work out levels now. Settings key `rewards` (`_rewards_ok`, keeps `lastrun`). Customer Ordering app tab → Rewards card
+    (lock at a level, leave out, Approve a pending move) = `customers.reward` via `customer_reward_set`. Prices: `_sale_price` 4-argument
+    version takes the reward (`_reward_for(c)`; 3-argument = no reward); line `off` includes it, `rew` / `rew_name`; **never below cost**, never
+    on left-out categories; JS `rewardFor` / `priceSale(..., rew)` match. Monthly: pg_cron `storeowl-rewards` 13:10 UTC → `rewards_auto()` →
+    `_rewards_eval(company, 'month')` (credit type makes a credit memo); `rewards_run` (owner, 'now' includes today); `rewards_info`. App:
+    Home rewards card (level, how much more to the next, grace), level-type prices (`rprice`), cart "You save $X with Gold rewards" under Total.
+    Invoices show the reward name by the "was" price. Tests: `db-rewards`, `ui-rewards`.

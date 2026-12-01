@@ -12,6 +12,7 @@ import { makeCounter } from './counter.js';
 import { makePayments } from './payments.js';
 import { makeStock } from './stock.js';
 import { makeOrders } from './orders.js';
+import { makeRewards } from './rewards.js';
 import { custIssues, itemIssues, settingsOf, todayIso, licName, licProblems } from './rules.js';
 
 const IC = {
@@ -80,7 +81,8 @@ export function startApp(root, db) {
   const ctr = makeCounter({ A, db, root, esc, opt, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c), openPay: (o) => pay.open(o) });
   const pay = makePayments({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), reloadCust: (id) => cat.reloadCust(id),
     openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c) });
-  const ord = makeOrders({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f),
+  const rwd = makeRewards({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), load: (f) => cat.load(f) });
+  const ord = makeOrders({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), rewards: () => rwd,
     openSale: (s) => ctr.openSale(s), openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); },
     openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, reloadCust: (id) => cat.reloadCust(id) });
   const stk = makeStock({ A, db, root, esc, opt, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), replaceCo: (c) => replaceCo(c) });
@@ -364,7 +366,7 @@ export function startApp(root, db) {
 
   // ----- Settings: Company · States · People · History -----
   function settingsHtml() {
-    const tabs = [['company', 'Company'], ['states', 'States'], ['levels', 'Price levels'], ['licenses', 'License rules'], ['invoices', 'Invoices'], ['statements', 'Statements & receipts'], ['stock', 'Stock'], ['people', 'People']].concat(isMgr() ? [['history', 'History']] : []);
+    const tabs = [['company', 'Company'], ['states', 'States'], ['levels', 'Price levels'], ['licenses', 'License rules'], ['invoices', 'Invoices'], ['statements', 'Statements & receipts'], ['stock', 'Stock'], ['rewards', 'Rewards'], ['people', 'People']].concat(isMgr() ? [['history', 'History']] : []);
     if (!tabs.some((t) => t[0] === A.stab)) A.stab = 'company';
     const bar = '<nav class="tabs">' + tabs.map((t) => '<button class="' + (A.stab === t[0] ? 'on' : '') + '" data-stab="' + t[0] + '" data-guide="settings-tab">' + t[1] + '</button>').join('') + '</nav>';
     let body = '';
@@ -376,11 +378,15 @@ export function startApp(root, db) {
     if (A.stab === 'invoices') body = ctr.invSettingsHtml();
     if (A.stab === 'statements') body = pay.setHtml();
     if (A.stab === 'stock') body = stk.setHtml();
+    if (A.stab === 'rewards') body = rwd.setHtml();
     if (A.stab === 'history') body = historyHtml();
     return '<h1>Settings</h1>' + bar + body;
   }
   function bindSettings() {
-    root.querySelectorAll('[data-stab]').forEach((b) => { b.onclick = () => { A.stab = b.dataset.stab; A.msg = ''; render(); }; });
+    root.querySelectorAll('[data-stab]').forEach((b) => { b.onclick = () => {
+      if (A.stab === 'rewards' && rwd.dirty() && !window.confirm('Your rewards changes aren’t saved. Leave without saving?')) return;
+      if (b.dataset.stab === 'rewards') rwd.reset();
+      A.stab = b.dataset.stab; A.msg = ''; render(); }; });
     if (A.stab === 'company') bindCompanyForm();
     if (A.stab === 'states') bindStatesForm();
     if (A.stab === 'people') bindPeople();
@@ -389,6 +395,7 @@ export function startApp(root, db) {
     if (A.stab === 'invoices') ctr.bindInvSettings();
     if (A.stab === 'statements') pay.bindSet();
     if (A.stab === 'stock') stk.bindSet();
+    if (A.stab === 'rewards') rwd.bindSet();
     if (A.stab === 'history') bindHistory();
   }
   function saveBar(dirty, guideBase) {

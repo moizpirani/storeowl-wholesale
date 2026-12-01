@@ -8,8 +8,7 @@
 
 import {
   catName, termName, money, dollars, settingsOf, saleWarnings, problemText, priceSale, saleCheck, findUpc, scanSize, sellSizes, cleanUpc, upcShow,
-  plural, todayIso, shortDate, initials, mainSize, priceCredit, creditCheck, CREDIT_WHY, creditWhy
-} from './rules.js';
+  plural, todayIso, shortDate, initials, mainSize, priceCredit, creditCheck, CREDIT_WHY, creditWhy, rewardFor } from './rules.js';
 
 import { makeInvUi } from './invui.js';
 
@@ -49,7 +48,7 @@ export function makeCounter(X) {
   const priced = () => {
     const s = C().sale, c = cust();
     if (s && s.kind === 'credit') return priceCredit(s.lines, A.items || [], c ? c.level : 1, C().paid || {});
-    return priceSale(s ? s.lines : [], A.items || [], c ? c.level : 1);
+    return priceSale(s ? s.lines : [], A.items || [], c ? c.level : 1, c ? rewardFor(c, (X.co() || {}).settings) : null);
   };
   const dirty = () => { const s = C().sale; return !!(s && s.lines.length && JSON.stringify(s.lines) !== s.orig); };
 

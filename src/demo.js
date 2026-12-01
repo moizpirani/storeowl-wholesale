@@ -91,6 +91,12 @@ export async function seedDemo(db) {
     const r6 = await db.orderSet(c.id, o6.id, 'ready', {});
     await db.saleSave(c.id, { id: o6.id, action: 'complete', lines: r6.lines.map((l) => ({ size_id: l.size_id, ordered: l.ordered, shipped: l.shipped })) });
   }
+  // Rewards on, with levels that fit the made-up buying (pictures only).
+  if (db.rewardsRun) {
+    await db.settingsSet(c.id, { rewards: { on: true, type: 'pct', goal: 'dollars', days: 30, up: 'auto', down: 'grace', show: true, cats_out: ['cigarettes'],
+      levels: [{ name: 'Silver', min: 25, rate: 1 }, { name: 'Gold', min: 50, rate: 3 }, { name: 'Platinum', min: 500, rate: 4 }] } });
+    await db.rewardsRun(c.id);
+  }
   // Pictures as another role (VITE_FAKE_ROLE=staff): the demo's one member takes that role.
   const role = import.meta.env && import.meta.env.VITE_FAKE_ROLE;
   if (role && db.S) db.S.members.forEach((m) => { if (m.company_id === c.id) m.role = role; });

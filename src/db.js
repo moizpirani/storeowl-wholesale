@@ -2,7 +2,7 @@
 // A pretend backend (makeFake) has the same calls, for tests and pictures.
 
 import { cleanStates } from './states.js';
-import { DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso } from './rules.js';
+import { rewardFor, rewardsCheck, DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso } from './rules.js';
 
 const who = (u) => (u.email ? { email: u.email } : { phone: phone10(u.phone) });
 export function makeDb(sb) {
@@ -35,6 +35,9 @@ export function makeDb(sb) {
       if (error) throw new Error(plain(error.message));
     },
     appBrand: (id) => rpc('app_brand', { p_company: id }),
+    rewardsRun: (id) => rpc('rewards_run', { p_company: id }),
+    rewardsInfo: (id) => rpc('rewards_info', { p_company: id }),
+    customerRewardSet: (id, cust, p) => rpc('customer_reward_set', { p_company: id, p_customer: cust, p }),
     async sendCode(email) {
       const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
       if (error) throw new Error(plain(error.message));
@@ -284,8 +287,10 @@ export function makeFake(opts) {
   const personOut = (sp) => ({ id: sp.id, customer_id: sp.customer_id, phone: sp.phone, name: sp.name, role: sp.role, added_by: sp.added_by, added_at: sp.added_at, invited_at: sp.invited_at || null, last_order_at: sp.last_order_at || null });
   const peopleOf = (cust) => S.people.filter((x) => x.customer_id === cust && !x.removed_at).sort((a, b) => (a.role === 'owner' ? -1 : b.role === 'owner' ? 1 : a.added_at < b.added_at ? -1 : 1));
   const owesNow = (c) => custOut(c).owes;
-  function priceLines(cid, level, lines) {
-    const pr = priceSale(lines, S.items.filter((x) => x.company_id === cid), level);
+  const setsOf = (cid) => (S.companies.find((x) => x.id === cid) || {}).settings || {};
+  const rewOf = (c) => rewardFor(c, setsOf(c.company_id));
+  function priceLines(cid, level, lines, c) {
+    const pr = priceSale(lines, S.items.filter((x) => x.company_id === cid), level, c ? rewOf(c) : null);
     const gone = pr.lines.find((l) => l.missing === 'gone'); if (gone) throw new Error('An item on this order isn’t in the list any more');
     const ns = pr.lines.find((l) => l.missing === 'notsold'); if (ns) throw new Error(ns.name + ' (' + ns.size + ') isn’t a size you sell');
     const np = pr.lines.find((l) => l.missing === 'price'); if (np) throw new Error(np.name + ' (' + np.size + ') has no price for this store');
@@ -298,6 +303,14 @@ export function makeFake(opts) {
     const c = S.customers.find((x) => x.id === cust);
     if (!c || !c.active || !(c.app || {}).on) throw new Error('Ordering in the app is turned off for this store');
     return sp;
+  }
+  // What a store bought in the categories that count since a time (dollars, cartons or orders) — same as _rewards_value.
+  function rewardsValue(c, r, since) {
+    const from = todayIso(new Date(since)), out = r.cats_out || [];
+    const L = S.sales.filter((x) => x.customer_id === c.id && x.status === 'posted' && (x.invoice_date || '') >= from);
+    if (r.goal === 'orders') return L.filter((x) => (x.kind || 'invoice') === 'invoice').length;
+    let v = 0; L.forEach((x) => (x.lines || []).forEach((l) => { if (!l.category || l.category === 'credit' || out.includes(l.category)) return; v += r.goal === 'cartons' ? +l.shipped : +l.total; }));
+    return Math.round(v * 100) / 100;
   }
   function storeOrder(cid, cust, sale, sp) {
     const x = S.sales.find((y) => y.id === sale && y.company_id === cid && y.customer_id === cust && y.source === 'app');
@@ -316,7 +329,7 @@ export function makeFake(opts) {
   function backorder(cid, x) {
     const bl = x.lines.filter((l) => +l.ordered > +l.shipped).map((l) => ({ size_id: l.size_id, ordered: l.ordered - l.shipped, shipped: l.ordered - l.shipped }));
     if (!bl.length) return;
-    const c = S.customers.find((y) => y.id === x.customer_id), pr = priceLines(cid, c.level, bl), now = new Date().toISOString();
+    const c = S.customers.find((y) => y.id === x.customer_id), pr = priceLines(cid, c.level, bl, c), now = new Date().toISOString();
     S.sales.push({ id: id(), company_id: cid, customer_id: x.customer_id, status: 'backorder', kind: 'invoice', source: 'app', by_name: x.by_name, how: x.how, note: '', flags: [], lines: pr.lines, total: pr.total, units: pr.units,
       person_id: x.person_id, parent_id: x.id, order_no: x.order_no, created_at: now, updated_at: now, number: null, why: '', lic_reason: '' });
     log(cid, 'backorder made', { customer: x.customer_id, order: x.order_no, total: pr.total });
@@ -465,6 +478,12 @@ export function makeFake(opts) {
       if ('stock' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change what the ordering app shows');
         const lo = (p.stock || {}).low; if (lo != null && !(+lo >= 0 && +lo <= 999)) throw new Error('Low can be 0 to 999');
         p = Object.assign({}, p, { stock: Object.assign({}, (c.settings || {}).stock, p.stock) }); }
+      if ('rewards' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change rewards');
+        const r0 = Object.assign({ type: 'pct', goal: 'dollars', days: 30, up: 'auto', down: 'grace', show: true, cats_out: ['cigarettes'] }, p.rewards);
+        const bad = rewardsCheck(r0); if (bad) throw new Error(bad);
+        r0.levels = r0.levels.map((l) => ({ name: String(l.name).trim(), min: +l.min, rate: +l.rate })); r0.on = !!r0.on;
+        const lr = ((c.settings || {}).rewards || {}).lastrun; if (lr) r0.lastrun = lr;
+        p = Object.assign({}, p, { rewards: r0 }); }
       if ('app' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change how the ordering app looks');
         if (!/^(#[0-9A-Fa-f]{6})?$/.test((p.app || {}).color || '')) throw new Error('Pick a color');
         p = Object.assign({}, p, { app: Object.assign({}, (c.settings || {}).app, p.app) }); }
@@ -857,7 +876,7 @@ export function makeFake(opts) {
         pr = priceCredit(p.lines, S.items.filter((x) => x.company_id === cid), cu.level, lastPaid(cid, cu.id));
         const bad = creditCheck(pr); if (bad) throw new Error(bad);
       } else {
-        pr = priceSale(p.lines, S.items.filter((x) => x.company_id === cid), cu.level);
+        pr = priceSale(p.lines, S.items.filter((x) => x.company_id === cid), cu.level, rewOf(cu));
         const gone = pr.lines.find((l) => l.missing === 'gone'); if (gone) throw new Error('An item on this sale isn’t in your list any more');
         const ns = pr.lines.find((l) => l.missing === 'notsold'); if (ns) throw new Error(ns.name + ' (' + ns.size + ') isn’t a size you sell (it’s only the store’s barcode)');
         const np = pr.lines.find((l) => l.missing === 'price'); if (np) throw new Error(np.name + ' (' + np.size + ') has no price for this customer’s level');
@@ -950,7 +969,7 @@ export function makeFake(opts) {
         if (act === 'ready') nl = x.lines.map((l) => { const g = (p.lines || []).find((y) => y.size_id === l.size_id); const sh = g ? +g.shipped : +l.shipped;
           if (!(sh >= 0 && sh <= +l.ordered)) throw new Error('Shipped can be 0 to what they ordered'); return { size_id: l.size_id, ordered: +l.ordered, shipped: sh }; });
         else { nl = p.lines || []; if (!nl.length) throw new Error('An order needs at least one item'); }
-        const pr = priceLines(cid, c.level, nl);
+        const pr = priceLines(cid, c.level, nl, c);
         const sameSt = act !== 'ready' || x.status === 'ready';
         Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, updated_at: now });
         if (sameSt) x.changed_at = now;
@@ -961,6 +980,42 @@ export function makeFake(opts) {
         Object.assign(x, { status: 'held', ready_at: null, updated_at: now });
       } else throw new Error('Unknown action');
       return orderOut(x);
+    },
+    // ----- Phase 5, part 4: rewards (same rules as the database; the 1st-of-the-month job only runs in the database) -----
+    async rewardsRun(cid) {
+      need(cid, 'owner');
+      const r = setsOf(cid).rewards || {}; if (!r.on) throw new Error('Rewards are off');
+      const res = { up: 0, down: 0, grace: 0, pending: 0, credits: 0, credit_total: 0 };
+      S.customers.filter((c) => c.company_id === cid && c.active).forEach((c) => {
+        const rw = Object.assign({}, c.reward || {}); if (rw.out) return;
+        const v = rewardsValue(c, r, Date.now() - ((r.days || 30) - 1) * 86400000), cur = rw.level == null ? null : rw.level;
+        let qi = null; (r.levels || []).forEach((l, i) => { if (v >= l.min) qi = i; });
+        if (qi != null && (cur == null || qi > cur)) { if (r.up === 'approve') { rw.pending = qi; res.pending++; } else { rw.level = qi; rw.grace = false; delete rw.pending; res.up++; } }
+        else if (cur != null && (qi == null || qi < cur)) { if (r.down === 'now') { rw.level = qi; rw.grace = false; res.down++; } }
+        else { rw.grace = false; delete rw.pending; }
+        rw.value = v; rw.at = new Date().toISOString();
+        if (rw.level !== (c.reward || {}).level) log(cid, 'rewards level changed', { customer: c.id, to: rw.level == null ? null : r.levels[rw.level].name, value: v });
+        c.reward = rw;
+      });
+      log(cid, 'rewards worked out', res);
+      return res;
+    },
+    async rewardsInfo(cid) {
+      need(cid, 'manager');
+      const L = S.customers.filter((c) => c.company_id === cid && c.active), counts = {};
+      L.filter((c) => !(c.reward || {}).out).forEach((c) => { const rw = c.reward || {}, k = rw.lock != null ? rw.lock : rw.level != null ? rw.level : 'none'; counts[k] = (counts[k] || 0) + 1; });
+      return { counts, pending: L.filter((c) => (c.reward || {}).pending != null).map((c) => ({ id: c.id, name: c.name, from: c.reward.level == null ? null : c.reward.level, to: c.reward.pending })),
+        out: L.filter((c) => (c.reward || {}).out).length, lastrun: (setsOf(cid).rewards || {}).lastrun || null };
+    },
+    async customerRewardSet(cid, cust, p) {
+      need(cid, 'owner');
+      const c = S.customers.find((x) => x.id === cust && x.company_id === cid); if (!c) throw new Error('Customer not found');
+      const n = ((setsOf(cid).rewards || {}).levels || []).length, rw = Object.assign({}, c.reward || {}), before = Object.assign({}, rw);
+      if ('lock' in p) { if (p.lock == null) delete rw.lock; else if (!(p.lock >= 0 && p.lock < n)) throw new Error('Pick a level'); else rw.lock = +p.lock; }
+      if ('out' in p) rw.out = !!p.out;
+      if (p.approve) { if (rw.pending == null) throw new Error('Nothing is waiting'); rw.level = rw.pending; rw.grace = false; delete rw.pending; }
+      c.reward = rw; log(cid, 'customer rewards changed', { customer: c.id, before, after: rw });
+      return copy(rw);
     },
     // the store's side
     async appAccounts() {
@@ -982,7 +1037,14 @@ export function makeFake(opts) {
         if (x.status === 'posted' && (x.kind !== 'credit' || ['wrong', 'notordered'].includes(l.reason))) on[f.it.id] = (on[f.it.id] || 0) - l.shipped * f.n;
         if (x.kind !== 'credit' && ['suspended', 'review', 'held', 'ready'].includes(x.status)) aside[f.it.id] = (aside[f.it.id] || 0) + l.shipped * f.n; }));
       S.countMoves.filter((x) => x.company_id === cid).forEach((x) => { on[x.item_id] = (on[x.item_id] || 0) + x.qty; });
-      const lv = String(c.level);
+      const lv = String(c.level), rw = rewOf(c), rr = st.rewards || {};
+      let prog = null;
+      if (rr.on && rr.show !== false && !(c.reward || {}).out) {
+        const idx = (c.reward || {}).lock != null ? c.reward.lock : (c.reward || {}).level;
+        const d = new Date(); const end = todayIso(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+        prog = { type: rr.type, goal: rr.goal, days: rr.days, cats_out: rr.cats_out, levels: copy(rr.levels), now: rw, value: rewardsValue(c, rr, Date.now() - (rr.days || 30) * 86400000),
+          locked: (c.reward || {}).lock != null, grace: !!(c.reward || {}).grace, stay: idx != null ? rr.levels[idx].min : null, next: (rr.levels || [])[idx == null ? 0 : idx + 1] || null, by: end };
+      }
       const items = S.items.filter((it) => it.company_id === cid && it.active !== false).map((it) => {
         const sz = it.sizes.filter((z) => z.sells !== false && z.prices && z.prices[lv] != null);
         if (!sz.length) return null;
@@ -990,11 +1052,12 @@ export function makeFake(opts) {
         const can = Math.max((on[it.id] || 0) - (aside[it.id] || 0) - (kbOn ? (it.keep_back || 0) : 0), 0);
         return { id: it.id, name: it.name, category: it.category, photo: it.photo || null, photo_url: it.photo_url || null, unit: it.unit, stock: exact ? Math.floor(can / n) : null,
           tag: can <= 0 ? 'out' : can <= low * n ? 'low' : 'in',
-          sizes: sz.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc || '', upcs: (z.upcs || []).slice(), price: +z.prices[lv], breaks: copy(z.breaks || []) })),
+          sizes: sz.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc || '', upcs: (z.upcs || []).slice(), price: +z.prices[lv], breaks: copy(z.breaks || []),
+            rprice: rw && rw.type === 'level' && z.prices[rw.rate] != null ? +z.prices[rw.rate] : null })),
           single: ((it.sizes.find((z) => z.n === 1 && z.upc)) || {}).upc || '', break_group: it.break_group || '' };
       }).filter(Boolean).sort((a, b) => (a.category === b.category ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.category < b.category ? -1 : 1));
       return { store: { name: c.name, store_no: c.store_no || '', state: c.state || '', terms: c.terms || '', app: copy(c.app || {}), licenses: copy(c.licenses || []), tobacco: c.tobacco !== false },
-        me: personOut(sp), owes: sp.role !== 'orders' ? owesNow(c) : null,
+        me: personOut(sp), reward: prog, owes: sp.role !== 'orders' ? owesNow(c) : null,
         company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact, no_adds: !!(st.stock || {}).no_adds }, items };
     },
     async appOrderSend(cid, cust, p) {
@@ -1004,7 +1067,7 @@ export function makeFake(opts) {
       if (nl.length > 300) throw new Error('That’s too many items for one order');
       const how = p.how || 'pickup'; if (!['pickup', 'delivery'].includes(how)) throw new Error('Pick pickup or delivery');
       if (how === 'delivery' && !(c.app || {}).delivery) throw new Error('Delivery isn’t offered to your store — pick up instead');
-      const pr = priceLines(cid, c.level, nl), fl = orderFlags(c, pr.total);
+      const pr = priceLines(cid, c.level, nl, c), fl = orderFlags(c, pr.total);
       const auto = (c.app || {}).approve === false && !fl.length, now = new Date().toISOString();
       co.next_order = co.next_order || 1001;
       const x = { id: id(), company_id: cid, customer_id: cust, status: auto ? 'held' : 'ordered', kind: 'invoice', source: 'app', by_name: sp.name, how, note: String(p.note || '').trim().slice(0, 300),
@@ -1025,7 +1088,7 @@ export function makeFake(opts) {
       const nl = (p.lines || []).filter((l) => +l.qty > 0).map((l) => ({ size_id: l.size_id, ordered: +l.qty, shipped: +l.qty }));
       if (!nl.length) throw new Error('To take everything off, cancel the order');
       if ((p.how || x.how) === 'delivery' && !(c.app || {}).delivery) throw new Error('Delivery isn’t offered to your store — pick up instead');
-      const pr = priceLines(cid, c.level, nl);
+      const pr = priceLines(cid, c.level, nl, c);
       Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, flags: orderFlags(c, pr.total), how: p.how || x.how, note: 'note' in p ? String(p.note || '').trim().slice(0, 300) : x.note, updated_at: new Date().toISOString() });
       log(cid, 'app order changed by the store', { sale: x.id, order: x.order_no, customer: cust, by: sp.name, total: x.total });
       return appOrderOut(x);
@@ -1045,7 +1108,7 @@ export function makeFake(opts) {
       if (!a.length) throw new Error('Add at least one item');
       const nl = x.lines.map((l) => ({ size_id: l.size_id, ordered: +l.ordered, shipped: +l.shipped }));
       a.forEach((l) => { const e = nl.find((y) => y.size_id === l.size_id); if (e) { e.ordered += l.qty; e.shipped += l.qty; } else nl.push({ size_id: l.size_id, ordered: l.qty, shipped: l.qty }); });
-      const pr = priceLines(cid, c.level, nl), fl = orderFlags(c, pr.total), now = new Date().toISOString();
+      const pr = priceLines(cid, c.level, nl, c), fl = orderFlags(c, pr.total), now = new Date().toISOString();
       const newflag = fl.some((f) => !(x.flags || []).some((o) => o.k === f.k));
       const st = newflag ? 'ordered' : x.status === 'ready' ? 'held' : x.status;
       Object.assign(x, { lines: pr.lines, total: pr.total, units: pr.units, flags: fl, status: st, ready_at: st === 'held' ? null : x.ready_at, updated_at: now,

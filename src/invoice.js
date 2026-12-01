@@ -141,7 +141,7 @@ export function invoiceHtml(M) {
     '<td><b>' + esc(l.name) + '</b></td><td>' + esc(l.item_no || '') + '</td><td>' + (bc ? barcodeSvg(l.upc) : '') + '<span class="iv-up">' + esc(l.upc || '') + '</span></td>' +
     '<td>' + esc(l.other ? '' : sizeText(l)) + '</td>' + (M.kind === 'credit' ? '<td class="iv-n">' + (l.other ? '' : l.back) + '</td><td>' + esc(l.why) + '</td>'
       : '<td class="iv-n">' + l.ordered + '</td><td class="iv-n">' + l.shipped + (l.short ? '<br><span class="iv-short">' + l.short + ' short</span>' : '') + '</td>') +
-    '<td class="iv-n">' + (+l.off > 0 ? '<span class="iv-was">' + $(l.price) + '</span>' : '') + $(l.unit_price) + '</td><td class="iv-n"><b>' + $(l.total) + '</b></td></tr>';
+    '<td class="iv-n">' + (+l.off > 0 ? '<span class="iv-was">' + $(l.price) + (l.rew_name ? ' · ' + esc(l.rew_name) : '') + '</span>' : '') + $(l.unit_price) + '</td><td class="iv-n"><b>' + $(l.total) + '</b></td></tr>';
   const body = M.groups.map((g) => '<tr class="iv-cat"><td colspan="' + cols + '">' + esc(g.name) + '</td></tr>' + g.lines.map(row).join('') +
     '<tr class="iv-sub"><td colspan="' + (cols - 3) + '">' + esc(g.name) + ' subtotal</td><td class="iv-n">' + g.units + '</td><td></td><td class="iv-n">' + $(g.sub) + '</td></tr>').join('');
   const tw = M.kind === 'credit' ? 'this credit' : 'this invoice';
@@ -195,7 +195,7 @@ export function invoicePdf(M) {
       d.text(cols[6][0], y, $(l.unit_price), { size: 8.5, align: 'right' });
       d.text(cols[7][0], y, $(l.total), { size: 8.5, bold: true, align: 'right' });
       let extra = 0;
-      if (+l.off > 0) { d.text(cols[6][0], y + 9, 'was ' + $(l.price), { size: 7, color: MUT, align: 'right' }); extra = 9; }
+      if (+l.off > 0) { d.text(cols[6][0], y + 9, 'was ' + $(l.price) + (l.rew_name ? ' · ' + l.rew_name : ''), { size: 7, color: MUT, align: 'right' }); extra = 9; }
       if (l.short) { d.text(cols[5][0], y + 9, l.short + ' short', { size: 7, color: '#B4570A', align: 'right' }); extra = 9; }
       y += 4 + extra; d.line(L, y, R, y); y += 10;
     });

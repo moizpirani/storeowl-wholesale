@@ -175,7 +175,7 @@ export function makeOrders(X) {
       opt('delivery', 'Delivery', 'Your choice: they can ask for delivery', !!ap.delivery) +
       (ap.delivery ? '<label class="fld"><span>Delivery day</span><input class="inp" id="oa-day" placeholder="e.g. Monday" value="' + esc(ap.day || '') + '"' + (m ? '' : ' disabled') + ' data-guide="customers-app-delivery-day"></label>' : '') +
       '</div>';
-    return form + '<div class="oagrid">' + people + side + '</div>';
+    return form + '<div class="oagrid">' + people + '<div>' + side + X.rewards().custCardHtml(c) + '</div></div>';
   }
   function bindCustTab(c) {
     const S = P(), g = (sel, fn) => { const e = q(sel); if (e) e.onclick = fn; };
@@ -209,6 +209,7 @@ export function makeOrders(X) {
     g('#oa-on', () => setApp({ on: true }, '✓ The app is on for ' + c.name));
     $$('[data-oaset]').forEach((b) => { b.onchange = () => setApp({ [b.dataset.oaset]: b.checked }, '✓ Saved'); });
     const d = q('#oa-day'); if (d) d.onchange = () => setApp({ day: d.value.trim() }, '✓ Saved');
+    X.rewards().bindCustCard(c);
   }
 
   return { html, bind, load, loadCount, custTabHtml, bindCustTab, readyCount: () => (A.odn ? (A.odn.ready || 0) + (A.odn.held || 0) : 0) };
