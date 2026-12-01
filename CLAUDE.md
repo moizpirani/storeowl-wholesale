@@ -321,8 +321,9 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     `_rewards_eval(company, 'month')` (credit type makes a credit memo); `rewards_run` (owner, 'now' includes today); `rewards_info`. App:
     Home rewards card (level, how much more to the next, grace), level-type prices (`rprice`), cart "You save $X with Gold rewards" under Total.
     Invoices show the reward name by the "was" price. Tests: `db-rewards`, `ui-rewards`.
-- **Phase 6, part 1 = State rules, Tennessee first (built 2026-11-30, Moiz approved the pictures, then "yes"; branch `phase6-state-rules`,
-  NOT on test yet; schema section "Phase 6, part 1" not run on the test database yet):** `src/taxes.js` (pure) = `TAX_LAYOUTS` (TN: cig per
+- **Phase 6, part 1 = State rules, Tennessee first (built 2026-11-30, Moiz approved the pictures, then "yes"; ON TEST since 2026-11-30,
+  Moiz: "yes put it on test"; migrations `phase6_state_rules_tn_2026_11_30` + `phase6_state_rules_items_app_settings_2026_11_30` on the test
+  database = schema.sql section "Phase 6, part 1"):** `src/taxes.js` (pure) = `TAX_LAYOUTS` (TN: cig per
   pack of 20 · stamps; otp = cigars / otp / snuff % of what you paid · when received; vapor % of what you paid · when received; hemp $ per mg ·
   when sold; cart = inhalable hemp cartridges % more · when sold; pouches not taxed), `taxSetOf` (defaults; the old Settings → Invoices
   tax_line / tax_text carries over for the home state), `rateOn` (dated rates), `taxLines` / `lookIn` / `taxRows`, `shelfPrice` (store's
