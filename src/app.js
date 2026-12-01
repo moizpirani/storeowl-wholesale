@@ -14,6 +14,7 @@ import { makeStock } from './stock.js';
 import { makeOrders } from './orders.js';
 import { makeRewards } from './rewards.js';
 import { makeStateRules } from './staterules.js';
+import { makeReports } from './reportsui.js';
 import { custIssues, itemIssues, settingsOf, todayIso, licName, licProblems } from './rules.js';
 
 const IC = {
@@ -44,7 +45,7 @@ export const MENU = [
   { k: 'stock', n: 'Stock' },
   { k: 'payments', n: 'Payments' },
   { k: 'compliance', n: 'Compliance', phase: 7 },
-  { k: 'reports', n: 'Reports', phase: 4 },
+  { k: 'reports', n: 'Reports', mgr: true },
   { k: 'settings', n: 'Settings' }
 ];
 const ROLE = { owner: 'Owner', manager: 'Manager', staff: 'Staff' };
@@ -82,6 +83,8 @@ export function startApp(root, db) {
   const ctr = makeCounter({ A, db, root, esc, opt, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c), openPay: (o) => pay.open(o) });
   const pay = makePayments({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), reloadCust: (id) => cat.reloadCust(id),
     openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, replaceCo: (c) => replaceCo(c) });
+  const rpt = makeReports({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b),
+    go: (v) => { A.view = v; render(); }, openCust: (id, tab) => { A.view = 'customers'; cat.openCust(id, tab); }, openInvoice: (id) => { A.view = 'invoices'; A.ivs = null; A.ivWant = id; render(); } });
   const srl = makeStateRules({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), load: (f) => cat.load(f) });
   const rwd = makeRewards({ A, db, root, esc, co, isMgr, isOwner, render: () => render(), say: (m, b) => say(m, b), replaceCo: (c) => replaceCo(c), load: (f) => cat.load(f) });
   const ord = makeOrders({ A, db, root, esc, co, isMgr, isOwner, when, render: () => render(), say: (m, b) => say(m, b), load: (f) => cat.load(f), rewards: () => rwd,
@@ -282,6 +285,7 @@ export function startApp(root, db) {
     else if (A.view === 'payments') page = pay.html();
     else if (A.view === 'stock') page = stk.html();
     else if (A.view === 'orders') page = ord.html();
+    else if (A.view === 'reports') page = rpt.html();
     else page = '<h1>' + m.n + '</h1><div class="card soon"><b>Not built yet</b><span>Comes in Phase ' + m.phase + ' of the build plan.</span></div>';
     const toast = A.msg ? '<div class="toast' + (A.bad ? ' bad' : '') + '" role="status">' + esc(A.msg) + '<button id="toast-x" aria-label="Close" data-guide="common-message-close">×</button></div>' : '';
     return rail + '<div class="shell">' + top + '<main class="page">' + page + '</main></div>' + pay.modalHtml() + toast;
@@ -292,6 +296,7 @@ export function startApp(root, db) {
       if (A.view === 'counter' && ctr.dirty() && !window.confirm('This sale isn’t saved. Leave it? (Suspend keeps it for later.)')) return;
       if (b.dataset.go === 'counter' && A.ct && A.ct.step !== 'sale') { A.ct.step = 'home'; A.ct.done = null; }
       if (b.dataset.go === 'review') A.rv = null;
+      if (b.dataset.go === 'reports') rpt.reset();
       if (b.dataset.go === 'invoices') A.ivs = null;
       if (b.dataset.go === 'orders' && A.od) { A.od.key = ''; A.od.sel = null; }
       if (A.view === 'stock' && A.sk && A.sk.ed && (A.sk.ed.lines.length || A.sk.ed.number) && !window.confirm('This supplier invoice isn’t saved. Leave it? (Save for later keeps it.)')) return;
@@ -320,6 +325,7 @@ export function startApp(root, db) {
     if (A.view === 'payments') pay.bind();
     if (A.view === 'stock') stk.bind();
     if (A.view === 'orders') ord.bind();
+    if (A.view === 'reports') rpt.bind();
     pay.bindModal();
     ctr.loadReviewCount();
     ord.loadCount();

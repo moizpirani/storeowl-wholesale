@@ -4446,3 +4446,24 @@ begin
 end $$;
 
 revoke execute on function _tax_layout(text), _tax_rate(jsonb,date), _item_tax(jsonb), _sale_tax(uuid,uuid,jsonb,date), _sales_tax(), _tax_ok(uuid,jsonb) from public, anon, authenticated;
+
+-- =====================================================================
+-- Reports, part 1 (2026-11-30): the sales reports (Moiz: "yes build reports page"). One read for any dates: posted and
+-- void invoices and credit memos with their lines (no costs). Owners and managers only. The math is in src/reports.js.
+-- =====================================================================
+create or replace function report_sales(p_company uuid, p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform _need(p_company, 'manager');
+  if p_to < p_from or p_to - p_from > 1100 then raise exception 'pick dates up to 3 years apart'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'number', s.number, 'kind', s.kind, 'status', s.status, 'date', s.invoice_date,
+      'customer_id', s.customer_id, 'by', coalesce(nullif(s.posted_by, ''), s.by_name), 'total', s.total, 'source', s.source,
+      'void_by', s.void_by, 'void_why', s.void_why, 'void_at', s.void_at,
+      'lines', (select coalesce(jsonb_agg(jsonb_build_object('item_id', l->>'item_id', 'size_id', l->>'size_id', 'name', l->>'name', 'size', l->>'size',
+          'category', l->>'category', 'shipped', (l->>'shipped')::numeric, 'total', (l->>'total')::numeric, 'reason', l->>'reason',
+          'other', coalesce((l->>'other')::boolean, false))), '[]'::jsonb) from jsonb_array_elements(s.lines) l))
+      order by s.invoice_date, s.number)
+    from sales s where s.company_id = p_company and s.status in ('posted','void') and s.invoice_date between p_from and p_to), '[]'::jsonb);
+end $$;
+revoke execute on function report_sales(uuid,date,date) from public, anon;
+grant execute on function report_sales(uuid,date,date) to authenticated;

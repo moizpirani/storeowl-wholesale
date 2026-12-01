@@ -345,3 +345,17 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   shown apart (`app_catalog` adds item `tax` and company `tax`). Fake db mirrors it (`taxIt`). Demo: TN rates typed, an Elf Bar listed in
   the directory. Still to come: EDI C lines for added tax (Phase 8), Kentucky / Virginia layouts, tax owed at receiving for the TOB 552
   (Phase 7), pack-of-25 cigarettes. Tests: `db-taxes`, `ui-staterules`.
+- **Reports, round 1 = the Reports page + sales reports (built 2026-11-30, Moiz approved the pictures, then "Yes build reports page";
+  branch `reports-1`, NOT on test yet; schema section "Reports, part 1" not run on the test database yet):** menu **Reports** is now
+  owners / managers only (`mgr: true`). `src/reports.js` (pure) = `PRESETS` / `presetRange` / `compareRange` / `compareText` (This month vs the
+  same days last month, a whole month vs the month before, others vs the days just before, or the same time last year), `summary`, `byStore`
+  (tags: "Stopped ordering" = bought before, nothing now, last order 2+ weeks ago; "Buying less" = down 25%+ over a week or longer), `stopped`
+  (stores with 2+ orders before, no order in 14 / 21 / 30 / 60 days, usual weekly buy over the 90 days before their last order), `byItem` (+ items
+  that didn't sell), `byCategory` (share %), `byWho` (who completed it), `credits` (by reason / store / item + list), `voids`, `toCsv`, and the
+  `REPORTS` list (groups Sales · Profit · Money owed · Stock · For your stores · State reports; not-built ones show "Coming next"; Who owes me →
+  Payments, State reports → Compliance). Net sales = invoices + credit memos; void never counts. `src/reportsui.js` = the page: tiles, Find a
+  report (in place), All / ★ Favorites (favorites kept in this browser, localStorage `storeowl-report-favorites`, default Sales summary · Stores
+  that stopped ordering · Who owes me), each report = ‹ Reports, ☆, Print (`#printout`), Export to Excel (CSV, `A.lastCsv`), date bar + compare,
+  boxes, filters, Find in place; a store row opens its Invoices & payments, a credit / void row opens the invoice. Database `report_sales(company,
+  from, to)` (managers+, ≤ 3 years, posted + void with lines, no costs). Demo: ~4 months of made-up buying (Halls slows, Norris stops). Next
+  rounds: Profit + Money owed, then Stock + a store's purchase history. Tests: `reports`.

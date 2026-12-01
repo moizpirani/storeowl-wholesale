@@ -43,6 +43,20 @@ export async function seedDemo(db) {
       db.S.sales.find((x) => x.id === r.id).invoice_date = ago(days); };
     await db.customerPut(c.id, { id: clin.id, email: 'orders@clintonhwymarket.com' }); await db.customerPut(c.id, { id: nor.id, email: 'norrisshell@gmail.com' });
     await inv(may, 30, 2); await inv(clin, 20, 5); await inv(pow, 12, 33); await inv(halls, 25, 4);
+    // A few months of buying for the reports (pictures only): steady stores, one buying less, one that stopped (Norris).
+    const all = await db.items(c.id), pick = (re) => (all.find((x) => re.test(x.name)) || {}).sizes;
+    const mix = [pick(/Seneca Full/), pick(/Marlboro/), pick(/Swisher Sweets/), pick(/Grabba/), pick(/Elf Bar/), pick(/ZYN/)].filter(Boolean).map((z) => z.find((y) => y.sells !== false) || z[0]);
+    const hist = async (cust, everyDays, size, fromDay, toDay) => {
+      for (let d = fromDay; d >= toDay; d -= everyDays) {
+        const lines = mix.filter((z, i) => (d + i) % 3 !== 0).map((z, i) => ({ size_id: z.id, ordered: Math.max(1, Math.round(size * (1 + ((d * (i + 3)) % 5) / 10))), shipped: Math.max(1, Math.round(size * (1 + ((d * (i + 3)) % 5) / 10))) }));
+        const r = await db.saleSave(c.id, { customer_id: cust.id, action: 'complete', lines });
+        db.S.sales.find((x) => x.id === r.id).invoice_date = ago(d);
+      }
+    };
+    await hist(may, 7, 4, 120, 7); await hist(clin, 7, 3, 118, 8); await hist(pow, 10, 3, 115, 12);
+    await hist(halls, 7, 4, 120, 40); await hist(halls, 14, 2, 30, 9); await hist(nor, 7, 3, 119, 23);
+    const lastYear = await db.saleSave(c.id, { customer_id: may.id, action: 'complete', lines: mix.slice(0, 3).map((z) => ({ size_id: z.id, ordered: 10, shipped: 10 })) });
+    db.S.sales.find((x) => x.id === lastYear.id).invoice_date = ago(366);
     const pm = async (cust, method, amount, no, days) => {
       const oi = await db.customerOpen(c.id, cust.id); let left = amount; const pay = [];
       for (const x of oi.invoices) { if (left <= 0) break; const a = Math.min(left, x.open); pay.push({ to: x.id, amount: Math.round(a * 100) / 100 }); left -= a; }

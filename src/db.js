@@ -60,6 +60,7 @@ export function makeDb(sb) {
     history: (id) => rpc('change_log_list', { p_company: id, p_limit: 50 }),
     levelsSet: (id, list) => rpc('levels_set', { p_company: id, p_list: list }),
     settingsSet: (id, p) => rpc('company_settings_set', { p_company: id, p }),
+    reportSales: (id, from, to) => rpc('report_sales', { p_company: id, p_from: from, p_to: to }),
     items: async (id) => (await rpc('items_list', { p_company: id })).map(pub),
     itemPut: async (id, p) => pub(await rpc('item_put', { p_company: id, p })),
     // A photo goes up first, then the item points to it. No photo (f = null) takes it off.
@@ -459,6 +460,15 @@ export function makeFake(opts) {
       if (!c.levels.some((l) => l.n === s.default_level)) c.settings = Object.assign({}, c.settings, { default_level: c.levels[0].n });
       log(cid, 'price levels changed', { before, after: c.levels });
       return cj(c);
+    },
+    async reportSales(cid, from, to) {
+      need(cid, 'manager');
+      if (to < from) throw new Error('Pick dates up to 3 years apart');
+      return S.sales.filter((x) => x.company_id === cid && ['posted', 'void'].includes(x.status) && x.invoice_date >= from && x.invoice_date <= to)
+        .sort((a, b) => (a.invoice_date < b.invoice_date ? -1 : a.invoice_date > b.invoice_date ? 1 : (a.number || 0) - (b.number || 0)))
+        .map((x) => ({ id: x.id, number: x.number, kind: x.kind || 'invoice', status: x.status, date: x.invoice_date, customer_id: x.customer_id, by: x.posted_by || x.by_name, total: x.total, source: x.source || 'counter',
+          void_by: x.void_by || '', void_why: x.void_why || '', void_at: x.void_at || null,
+          lines: (x.lines || []).map((l) => ({ item_id: l.item_id || null, size_id: l.size_id || null, name: l.name, size: l.size, category: l.category, shipped: +l.shipped, total: +l.total, reason: l.reason || null, other: !!l.other })) }));
     },
     async settingsSet(cid, p) {
       need(cid, 'manager');
