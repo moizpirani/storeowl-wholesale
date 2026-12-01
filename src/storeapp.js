@@ -5,6 +5,7 @@
 import { priceSale, dollars, shortDate, plural, todayIso, licProblems, problemText, saleWarnings, catName, CATEGORIES, upcSame, cleanUpc } from './rules.js';
 import { phone10 } from './db.js';
 import { invModel, invoicePdf, ediFile, ediProblems } from './invoice.js';
+import { taxSetOf, lineChecks, custState } from './taxes.js';
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (v) => dollars(+v || 0);
@@ -183,8 +184,12 @@ export function startStoreApp(root, db, opts) {
     return '<div class="saedit"><span><b>' + (A.edit.mode === 'add' ? 'Adding to order A-' : 'Changing order A-') + A.edit.no + '</b><small>' +
       (A.edit.mode === 'add' ? 'New items go on the same order' : 'Change anything, then save') + '</small></span><button class="salink" id="sa-editx" data-guide="app-edit-stop">Stop</button></div>';
   }
+  // State rules for the store (warnings only; the wholesaler works out any tax added on the invoice).
+  const stRules = () => { const co = A.cat.company || {}, st = custState(A.cat.store, co.home), sv = (co.tax || {})[st];
+    return { st, set: sv ? taxSetOf({ tax: co.tax }, st, co.home) : null }; };
   function itemHtml(it) {
     const z = it.sizes[0], qn = C().lines[z.id] || 0;
+    const sr = stRules(), warn = sr.set ? lineChecks({}, it, sr.st, sr.set, false) : [];
     const tag = it.stock != null ? (it.tag === 'out' ? '<span class="satag grey">Out</span>' : '<span class="satag ' + (it.tag === 'low' ? 'need' : 'ok') + '">' + it.stock + ' left</span>')
       : '<span class="satag ' + ({ in: 'ok', low: 'need', out: 'grey' }[it.tag]) + '">' + ({ in: 'In stock', low: 'Low', out: 'Out' }[it.tag]) + '</span>';
     const brk = (z.breaks || []).length ? '<small class="sabrk">' + z.breaks.map((b) => b.min + '+ ' + $(z.price - b.off)).join(' · ') + '</small>' : '';
@@ -192,7 +197,7 @@ export function startStoreApp(root, db, opts) {
     const sizes = it.sizes.length > 1 ? '<span class="sasizes">' + it.sizes.map((y) => '<button class="' + ((C().lines[y.id] || 0) || y === z ? 'on' : '') + '" data-size="' + y.id + '" data-guide="app-shop-size">' + esc(y.name) + ' ' + $(y.price) + '</button>').join('') + '</span>' : '';
     return '<div class="saitem" data-s="' + esc(words) + '" data-c="' + esc(it.category) + '">' +
       (it.photo_url ? '<img class="sapic" src="' + esc(it.photo_url) + '" alt="">' : '<span class="sapic"></span>') +
-      '<span class="sanm"><b>' + esc(it.name) + '</b><small>' + esc(z.name) + ' · ' + z.n + ' ' + esc(plural(it.unit || 'each', z.n)) + '</small>' + tag + sizes + '</span>' +
+      '<span class="sanm"><b>' + esc(it.name) + '</b><small>' + esc(z.name) + ' · ' + z.n + ' ' + esc(plural(it.unit || 'each', z.n)) + '</small>' + tag + warn.map((m) => '<small class="sabadtx">' + esc(m) + '</small>').join('') + sizes + '</span>' +
       '<span class="sapr"><b>' + $(z.price) + '</b>' + brk + (qn ? stepper(z.id, qn) : '<button class="sabtn sm" data-add="' + z.id + '" data-guide="app-shop-add">Add</button>') + '</span></div>';
   }
   const stepper = (sid, qn) => '<span class="sastep"><button data-dec="' + sid + '" aria-label="One less" data-guide="app-qty-less">−</button><input inputmode="numeric" data-qty="' + sid + '" value="' + qn + '" aria-label="How many" data-guide="app-qty"><button data-inc="' + sid + '" aria-label="One more" data-guide="app-qty-more">+</button></span>';
@@ -202,6 +207,7 @@ export function startStoreApp(root, db, opts) {
   }
 
   // ----- Cart -----
+  const taxAdded = () => { const sr = stRules(); return !!(sr.set && Object.values(sr.set.show || {}).some((v) => v && v !== 'incl')); };
   function cartHtml() {
     const pr = priced(), ap = A.cat.store.app || {}, ed = A.edit;
     if (!pr.lines.length && ed) return editBar() + '<div class="sacard"><b>' + (ed.mode === 'add' ? 'Nothing to add yet' : 'Nothing on this order') + '</b><p class="sm">' + (ed.mode === 'add' ? 'Find items in Shop to add.' : 'To take everything off, cancel the order instead.') + '</p><button class="sabtn amber big" data-tab="shop" data-guide="app-cart-shop">Shop</button></div>';
@@ -222,7 +228,7 @@ export function startStoreApp(root, db, opts) {
       '<div class="sacard">' + (cig.length ? '<div class="satot"><span>Cigarettes · ' + cig.length + '</span><b>' + $(sum(cig)) + '</b></div>' : '') +
         (other.length ? '<div class="satot"><span>' + (cig.length ? 'Everything else' : 'Items') + ' · ' + other.length + '</span><b>' + $(sum(other)) + '</b></div>' : '') +
         '<div class="satot big"><span>' + (ed && ed.mode === 'add' ? 'Adding' : 'Total') + '</span><b>' + $(pr.total) + '</b></div>' +
-        (pr.rewards > 0 ? '<p class="sm saok">You save ' + $(pr.rewards) + ' with ' + esc(A.cat.reward.now.name) + ' rewards</p>' : '') + '<p class="sm">Prices include tobacco taxes your wholesaler charges</p></div>' +
+        (pr.rewards > 0 ? '<p class="sm saok">You save ' + $(pr.rewards) + ' with ' + esc(A.cat.reward.now.name) + ' rewards</p>' : '') + '<p class="sm">' + (taxAdded() ? 'Taxes are added on the invoice' : 'Prices include tobacco taxes your wholesaler charges') + '</p></div>' +
       (ed && ed.mode === 'add' ? '' : '<div class="sacard"><label class="safld"><span>Note to ' + esc(A.acc.company) + ' (if you need one)</span><textarea id="sa-note" rows="2" data-guide="app-cart-note">' + esc(C().note) + '</textarea></label></div>') +
       '<button class="sabtn amber big" id="sa-send" data-guide="app-cart-send"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Saving…' : ed ? (ed.mode === 'add' ? 'Add to order A-' + ed.no : 'Save changes · ' + $(pr.total)) : 'Send order · ' + $(pr.total)) + '</button>';
   }

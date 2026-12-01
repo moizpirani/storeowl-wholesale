@@ -45,9 +45,10 @@ export function makeCatalog(X) {
   const ITEM_KEYS = ['name', 'item_no', 'category', 'nacs', 'vendor', 'unit', 'ml', 'oz', 'age', 'active'];
   function itemDraft(it) {
     if (!it) return { name: '', item_no: '', category: 'cigarettes', nacs: '', vendor: '', unit: 'pack', ml: '', oz: '', age: 21, active: true, break_group: '',
-      sizes: [{ name: 'Carton', n: 10, upc: '', cost: '', prices: {}, breaks: [] }] };
+      tax: { mg: '', cart: false, vapor_dir: '', hemp_reg: '' }, sizes: [{ name: 'Carton', n: 10, upc: '', cost: '', prices: {}, breaks: [] }] };
     const d = {}; ITEM_KEYS.forEach((k) => { d[k] = it[k] == null ? '' : it[k]; });
     d.id = it.id; d.break_group = it.break_group || '';
+    const tx = it.tax || {}; d.tax = { mg: tx.mg == null ? '' : String(tx.mg), cart: !!tx.cart, vapor_dir: tx.vapor_dir || '', hemp_reg: tx.hemp_reg || '' };
     const f2 = (v) => (v == null ? '' : Math.round(v * 100) === v * 100 ? Number(v).toFixed(2) : String(Number(v)));
     d.sizes = it.sizes.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc, upcs: (z.upcs || []).slice(), sells: z.sells !== false, cost: f2(z.cost),
       prices: Object.fromEntries(Object.entries(z.prices || {}).map(([k, v]) => [k, f2(v)])),
@@ -69,6 +70,7 @@ export function makeCatalog(X) {
       .filter((it) => !S.cat || it.category === S.cat)
       .filter((it) => S.f !== 'need' || itemIssues(it, L).length)
       .filter((it) => S.f !== 'nophoto' || !it.photo_url)
+      .filter((it) => S.f !== 'vapdir' || (it.active !== false && vapNeed(it)))
       .filter((it) => itemMatch(it, S.q));
   }
   function itemRow(it, narrow) {
@@ -98,12 +100,14 @@ export function makeCatalog(X) {
     const off = all.filter((it) => it.active === false).length;
     const noPh = all.filter((it) => it.active !== false && !it.photo_url).length;
     const hidden = all[0] && all[0].cost_hidden;
+    const vapN = sellsTN() ? all.filter((x) => x.active !== false && vapNeed(x)).length : 0;
     const head = '<div class="hdr"><h1>Items<span class="count">' + all.filter((x) => x.active !== false).length.toLocaleString() + '</span></h1>' +
       (mgr ? '<button class="btn" id="it-bc" data-guide="items-list-barcodes">Barcodes to add</button><button class="btn" id="it-photos" data-guide="items-list-photos">Add photos</button><button class="btn" id="it-import" data-guide="items-list-import">Bring in from your old system</button><button class="btn amber" id="it-add" data-guide="items-list-add">+ Add item</button>' : '') + '</div>';
     const bar = '<div class="bar"><input class="inp q" id="it-q" type="search" placeholder="Scan a barcode, or search name, UPC or item #" value="' + esc(S.q) + '" data-guide="items-list-search">' +
       '<div class="seg2"><button class="' + (S.f === 'all' ? 'on' : '') + '" data-itf="all" data-guide="items-list-filter">All</button>' +
       '<button class="or' + (S.f === 'need' ? ' on' : '') + '" data-itf="need" data-guide="items-list-filter">Needs you<b>' + need + '</b></button>' +
       (noPh && all.length ? '<button class="' + (S.f === 'nophoto' ? 'on' : '') + '" data-itf="nophoto" data-guide="items-list-filter">No photo<b>' + noPh + '</b></button>' : '') +
+      (vapN ? '<button class="or' + (S.f === 'vapdir' ? ' on' : '') + '" data-itf="vapdir" data-guide="items-list-filter">Vapor directory<b>' + vapN + '</b></button>' : '') +
       (off ? '<button class="' + (S.f === 'off' ? 'on' : '') + '" data-itf="off" data-guide="items-list-filter">Stopped<b>' + off + '</b></button>' : '') + '</div>' +
       '<select class="sel" id="it-cat" data-guide="items-list-category">' + opt('', 'All categories', !S.cat) + CATEGORIES.map((c) => opt(c[0], c[1], c[0] === S.cat)).join('') + '</select></div>';
     const th = narrow
@@ -115,6 +119,19 @@ export function makeCatalog(X) {
   }
   function countLine(shown, all, w) { return shown === all ? all.toLocaleString() + ' ' + w + (all === 1 ? '' : 's') : 'Showing ' + shown.toLocaleString() + ' of ' + all.toLocaleString(); }
 
+  // Phase 6: the tax boxes an item's category needs (only for states with a filled-in layout, Tennessee first).
+  const vapNeed = (it) => it.category === 'vapor' && (it.tax || {}).vapor_dir !== 'yes';
+  const sellsTN = () => coStates().includes('TN');
+  function taxBoxes(d, dis) {
+    if (!sellsTN() || !['vapor', 'hemp'].includes(d.category)) return '';
+    const t = d.tax || {}, yn = (k, lbl, a, b) => '<label class="f"><span>' + lbl + '</span><select data-itx="' + k + '"' + dis + ' data-guide="items-item-tax-' + k.replace('_', '-') + '">' +
+      opt('', 'Not set', !t[k]) + opt('yes', a, t[k] === 'yes') + opt('no', b, t[k] === 'no') + '</select></label>';
+    if (d.category === 'vapor') return '<div class="g3">' + yn('vapor_dir', 'Tennessee vapor directory', 'Listed', 'Not listed') + '</div>' +
+      (t.vapor_dir !== 'yes' ? '<p class="sm miss">Tennessee bans selling vapor that isn’t in its directory from Jan 1, 2027.</p>' : '');
+    return '<div class="g3"><label class="f"><span>mg of cannabinoid in one ' + esc(d.unit || 'unit') + '</span><input data-itx="mg" inputmode="decimal" value="' + esc(t.mg) + '"' + dis + ' data-guide="items-item-tax-mg"></label>' +
+      yn('hemp_reg', 'Brand registered in Tennessee', 'Yes', 'No') +
+      '<label class="f"><span>Vape cartridge</span><select data-itx="cart"' + dis + ' data-guide="items-item-tax-cart">' + opt('', 'No', !t.cart) + opt('1', 'Yes (inhalable)', !!t.cart) + '</select></label></div>';
+  }
   function itemPanelHtml() {
     const S = A.it, L = levels(), d = S.ed, isNew = S.sel === 'new', mgr = X.isMgr(), ro = !mgr;
     const it = isNew ? null : A.items.find((x) => x.id === S.sel);
@@ -157,6 +174,7 @@ export function makeCatalog(X) {
         '<div class="g3">' + inp('Counted in', 'unit', ' list="unit-names"') + inp('Vendor', 'vendor') + inp('NACS code', 'nacs') + '</div>' +
         '<datalist id="unit-names">' + ['pack', 'can', 'each', 'cigar', 'pouch', 'bottle', 'tin', 'pod'].map((s) => '<option value="' + s + '">').join('') + '</datalist>' +
         (showMl || showOz ? '<div class="g3">' + (showMl ? inp('ml of liquid in one ' + esc(d.unit || 'unit'), 'ml', ' inputmode="decimal"') : '') + (showOz ? inp('Ounces in one ' + esc(d.unit || 'unit'), 'oz', ' inputmode="decimal"') : '') + '</div>' : '') +
+        taxBoxes(d, dis) +
         '<div class="sec">Sizes and prices</div>' + sizes + breaksHtml(d, ro) +
         (!isNew && mgr ? '<label class="chk1"><input type="checkbox" id="it-active"' + (d.active === false ? '' : ' checked') + ' data-guide="items-item-active"> Selling this item</label>' : '');
     }
@@ -345,6 +363,11 @@ export function makeCatalog(X) {
       if (el.tagName === 'SELECT') el.onchange = () => { d[k] = k === 'age' ? +el.value : el.value; if (k === 'category') X.render(); else upd(); };
       else el.oninput = () => { d[k] = el.value; upd(); };
     });
+    $$('[data-itx]').forEach((el) => {
+      const k = el.dataset.itx; d.tax = d.tax || {};
+      if (el.tagName === 'SELECT') el.onchange = () => { d.tax[k] = k === 'cart' ? !!el.value : el.value; if (k === 'vapor_dir') X.render(); else upd(); };
+      else el.oninput = () => { d.tax[k] = el.value; upd(); };
+    });
     $$('[data-zk]').forEach((el) => {
       el.oninput = () => {
         const [i, k] = el.dataset.zk.split('|'), z = d.sizes[+i];
@@ -398,10 +421,11 @@ export function makeCatalog(X) {
         upcs: (z.upcs || []).map(cleanUpc).filter(Boolean), cost: z.sells === false ? null : num(z.cost),
         prices: Object.fromEntries(levels().map((l) => [l.n, num(z.prices[l.n])]).filter(([, v]) => v != null)),
         breaks: (z.breaks || []).map((b) => ({ min: String(b.min).trim() === '' ? '' : +b.min, off: num(b.off) })) })),
-      break_group: String(d.break_group || '').trim()
+      break_group: String(d.break_group || '').trim(),
+      tax: { mg: num((d.tax || {}).mg), cart: !!(d.tax || {}).cart, vapor_dir: (d.tax || {}).vapor_dir || '', hemp_reg: (d.tax || {}).hemp_reg || '' }
     });
     if (A.items[0] && A.items[0].cost_hidden) p.sizes.forEach((z) => { delete z.cost; });
-    const bad = itemCheck(p) || (p.ml != null && isNaN(p.ml) ? 'The ml isn’t a number.' : '') || (p.oz != null && isNaN(p.oz) ? 'The ounces aren’t a number.' : '');
+    const bad = itemCheck(p) || (p.ml != null && isNaN(p.ml) ? 'The ml isn’t a number.' : '') || (p.oz != null && isNaN(p.oz) ? 'The ounces aren’t a number.' : '') || (p.tax.mg != null && isNaN(p.tax.mg) ? 'The mg isn’t a number.' : '');
     if (bad) { S.err = bad; const e = q('#it-err'); if (e) { e.textContent = bad; e.classList.add('bad'); } return; }
     try {
       let it = await db.itemPut(A.cid, p);

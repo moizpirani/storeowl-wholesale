@@ -1,7 +1,7 @@
 // Phase 2, piece 3 on the screen: print / email / EDI after a sale, the same on Invoices (Resend), and
 // Settings → Invoices. The invoice itself is worked out in src/invoice.js; emails go out from the website (api/send.js).
 
-import { invModel, invoiceHtml, invoicePdf, pdfName, PRINT_CSS, invSettings, INV_DEFAULT, sendChoice, invEmail, ediProblems, ediBlocked, ediFile, ediName, ediCsv, taxText } from './invoice.js';
+import { invModel, invoiceHtml, invoicePdf, pdfName, PRINT_CSS, invSettings, INV_DEFAULT, sendChoice, invEmail, ediProblems, ediBlocked, ediFile, ediName, ediCsv } from './invoice.js';
 import { todayIso, shortDate } from './rules.js';
 
 export function makeInvUi(X) {
@@ -162,14 +162,12 @@ export function makeInvUi(X) {
     const S = A.invs, ro = !X.isMgr(), dis = ro ? ' disabled' : '';
     const chk = (k, t, sub, path) => { const v = path ? S[path][k] : S[k];
       return '<label class="lrk"><input type="checkbox" data-isk="' + (path ? path + '.' : '') + k + '"' + (v ? ' checked' : '') + dis + ' data-guide="settings-invoices-' + (path ? path + '-' : '') + k.replace('_', '-') + '"><span><b>' + t + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</span></label>'; };
-    const tax = taxText(co(), Object.assign({}, S, { tax_line: true }));
     return '<div class="cgrid2"><div class="card form2"><h2>At the top of every invoice</h2>' +
       '<label class="fld"><span>Your license numbers (one per line)</span><textarea rows="3" data-isv="lic" placeholder="TN Tobacco Distributor #12345" data-guide="settings-invoices-licenses"' + dis + '>' + esc(S.lic) + '</textarea></label>' +
       '<label class="fld"><span>MSA / directory ID</span><input data-isv="msa" value="' + esc(S.msa) + '" data-guide="settings-invoices-msa"' + dis + '></label>' +
       '<h2 class="mt">What the invoice shows</h2><div class="lrks">' + chk('photos', 'Item photos') + chk('barcodes', 'Barcodes', 'A real UPC barcode for each line') +
       chk('owes', 'What the store owes', 'Before and after this invoice') + chk('sign', 'Signature line') +
-      chk('tax_line', 'Tobacco tax paid line', 'Only on invoices with cigarettes') + '</div>' +
-      '<label class="fld"><span>Tax paid line</span><input data-isv="tax_text" value="' + esc(S.tax_text) + '" placeholder="' + esc(tax || 'Type your state’s words') + '" data-guide="settings-invoices-tax-text"' + dis + '></label>' +
+      '</div><p class="sm mut">Taxes and the tax paid line are in Settings → State rules.</p>' +
       '<label class="fld"><span>At the bottom (your policy)</span><textarea rows="3" data-isv="footer" data-guide="settings-invoices-footer"' + dis + '>' + esc(S.footer) + '</textarea></label></div>' +
       '<div class="card form2"><h2>After a sale</h2><p class="sm">Ticked to start. A store can have its own choice on its Details.</p><div class="lrks">' +
       chk('print', 'Print', '', 'after') + chk('email', 'Email the invoice', 'PDF to the store’s invoice email', 'after') + chk('edi', 'Email the EDI file', 'To the store’s EDI email, for its back office', 'after') + '</div>' +

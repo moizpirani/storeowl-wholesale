@@ -11,6 +11,7 @@
 
 import { catName, termName, licName, plural, shortDate, cleanUpc, money, dollars, creditWhy } from './rules.js';
 import { pdfDoc, fit } from './pdf.js';
+import { taxSetOf, taxRows, shelfPrice, hasTobacco, custState } from './taxes.js';
 
 // ---------- Settings → Invoices ----------
 export const INV_DEFAULT = {
@@ -29,10 +30,10 @@ export function invSettings(co) {
   s.copies = Math.min(Math.max(parseInt(s.copies, 10) || 1, 1), 5);
   return s;
 }
-export function taxText(co, s) {
-  s = s || invSettings(co);
-  if (!s.tax_line) return '';
-  return (s.tax_text || '').trim() || TAX_TEXT[(co && co.home) || ''] || '';
+// The tax paid line for a store's state (Settings → State rules; the old Settings → Invoices choice carries over).
+export function taxText(co, st) {
+  const t = taxSetOf((co && co.settings) || {}, st || (co && co.home) || '', (co && co.home) || '');
+  return t.paid.on ? (t.paid.text || '').trim() || TAX_TEXT[st] || '' : '';
 }
 // What a store normally gets after a sale: its own choice, else the company's.
 export function sendChoice(co, cust) {
@@ -58,9 +59,14 @@ export function invModel(o) {
     g.lines.push(l); g.sub = r2(g.sub + (+l.total || 0)); g.units += cr ? (l.other ? 0 : l.back) : +l.shipped || 0;
   });
   const cig = r2(lines.filter((l) => l.category === CIG).reduce((a, l) => a + (+l.total || 0), 0));
-  const total = r2(+sale.total || lines.reduce((a, l) => a + (+l.total || 0), 0));
+  const added = r2(lines.reduce((a, l) => a + (+l.tax_add || 0), 0));
+  const total = r2(+sale.total || lines.reduce((a, l) => a + (+l.total || 0), 0) + added);
   const owesNow = c.owes == null ? null : r2(+c.owes);
   const fresh = !!o.fresh && owesNow != null;
+  const st = custState(c, co.home), tset = taxSetOf(co.settings || {}, st, co.home);
+  const taxes = taxRows(lines, st, tset);
+  if (tset.shelf) lines.forEach((l) => { l.shelf = shelfPrice(l, st); });
+  lines.forEach((l) => { l.tax_line = (l.taxes || []).filter((t) => !t.incl && (tset.show[t.k] === 'line')).reduce((a, t) => r2(a + t.a), 0); });
   const lic = (c.licenses || []).filter((x) => (x.number || '').trim()).map((x) => ({ name: licName(x.kind), number: x.number, expires: x.expires }));
   return {
     kind: cr ? 'credit' : 'invoice', title: cr ? 'CREDIT MEMO' : 'INVOICE', word: cr ? 'Credit memo' : 'Invoice',
@@ -70,9 +76,9 @@ export function invModel(o) {
       lic: String(s.lic || '').split(/\n+/).map((x) => x.trim()).filter(Boolean), msa: (s.msa || '').trim() },
     buyer: { name: c.name || '', store_no: c.store_no || '', lines: addrLines(c), ship_to: c.ship_to || '', lic },
     terms: termName(c.terms), groups, lines,
-    sums: { cig, other: r2(total - cig), total, units: lines.reduce((a, l) => a + (cr ? (l.other ? 0 : l.back) : +l.shipped || 0), 0) },
+    sums: { cig, other: r2(total - cig - added), taxes, total, units: lines.reduce((a, l) => a + (cr ? (l.other ? 0 : l.back) : +l.shipped || 0), 0) },
     owes: s.owes && owesNow != null ? (fresh ? { before: r2(owesNow - total), now: owesNow } : { asOf: o.today || '', now: owesNow }) : null,
-    tax: cig > 0 && !cr ? taxText(co, s) : '', footer: (s.footer || '').trim(), sign: !!s.sign,
+    tax: hasTobacco(lines) && !cr ? taxText(co, st) : '', footer: (s.footer || '').trim(), sign: !!s.sign,
     show: { photos: !!s.photos, barcodes: !!s.barcodes }, lic_reason: sale.lic_reason || ''
   };
 }
@@ -138,17 +144,18 @@ export function invoiceHtml(M) {
   const th = '<tr>' + (ph ? '<th style="width:30px"></th>' : '') + '<th>Item</th><th>Item #</th><th>UPC</th><th>Size</th>' + (M.kind === 'credit' ? '<th class="iv-n">Came back</th><th>Why</th>' : '<th class="iv-n">Ordered</th><th class="iv-n">Shipped</th>') + '<th class="iv-n">Price</th><th class="iv-n">Amount</th></tr>';
   const cols = 8 + (ph ? 1 : 0);
   const row = (l) => '<tr>' + (ph ? '<td>' + (l.photo_url ? '<img class="iv-ph" src="' + esc(l.photo_url) + '" alt="">' : '') + '</td>' : '') +
-    '<td><b>' + esc(l.name) + '</b></td><td>' + esc(l.item_no || '') + '</td><td>' + (bc ? barcodeSvg(l.upc) : '') + '<span class="iv-up">' + esc(l.upc || '') + '</span></td>' +
+    '<td><b>' + esc(l.name) + '</b>' + (l.shelf ? '<br><span class="iv-up">Lowest shelf price ' + $(l.shelf) + ' a pack</span>' : '') + '</td><td>' + esc(l.item_no || '') + '</td><td>' + (bc ? barcodeSvg(l.upc) : '') + '<span class="iv-up">' + esc(l.upc || '') + '</span></td>' +
     '<td>' + esc(l.other ? '' : sizeText(l)) + '</td>' + (M.kind === 'credit' ? '<td class="iv-n">' + (l.other ? '' : l.back) + '</td><td>' + esc(l.why) + '</td>'
       : '<td class="iv-n">' + l.ordered + '</td><td class="iv-n">' + l.shipped + (l.short ? '<br><span class="iv-short">' + l.short + ' short</span>' : '') + '</td>') +
-    '<td class="iv-n">' + (+l.off > 0 ? '<span class="iv-was">' + $(l.price) + (l.rew_name ? ' · ' + esc(l.rew_name) : '') + '</span>' : '') + $(l.unit_price) + '</td><td class="iv-n"><b>' + $(l.total) + '</b></td></tr>';
+    '<td class="iv-n">' + (+l.off > 0 ? '<span class="iv-was">' + $(l.price) + (l.rew_name ? ' · ' + esc(l.rew_name) : '') + '</span>' : '') + $(l.unit_price) + '</td><td class="iv-n"><b>' + $(l.total) + '</b>' + (l.tax_line ? '<br><span class="iv-up">+ ' + $(l.tax_line) + ' tax</span>' : '') + '</td></tr>';
   const body = M.groups.map((g) => '<tr class="iv-cat"><td colspan="' + cols + '">' + esc(g.name) + '</td></tr>' + g.lines.map(row).join('') +
     '<tr class="iv-sub"><td colspan="' + (cols - 3) + '">' + esc(g.name) + ' subtotal</td><td class="iv-n">' + g.units + '</td><td></td><td class="iv-n">' + $(g.sub) + '</td></tr>').join('');
   const tw = M.kind === 'credit' ? 'this credit' : 'this invoice';
   const owes = M.owes ? '<table>' + (M.owes.before != null ? '<tr><td>You owed before ' + tw + '</td><td class="iv-n">' + $(M.owes.before) + '</td></tr><tr><td>' + (M.kind === 'credit' ? 'This credit' : 'This invoice') + '</td><td class="iv-n">' + $(M.sums.total) + '</td></tr>' +
     '<tr class="iv-tot"><td>You owe now</td><td class="iv-n">' + $(M.owes.now) + '</td></tr>' : '<tr class="iv-tot"><td>You owe' + (M.owes.asOf ? ' as of ' + esc(shortDate(M.owes.asOf, true)) : '') + '</td><td class="iv-n">' + $(M.owes.now) + '</td></tr>') + '</table>' : '<div></div>';
   const sums = '<table><tr><td>Cigarettes</td><td class="iv-n">' + $(M.sums.cig) + '</td></tr><tr><td>All other</td><td class="iv-n">' + $(M.sums.other) + '</td></tr>' +
-    '<tr><td>' + (M.kind === 'credit' ? 'Items back' : 'Items shipped') + '</td><td class="iv-n">' + M.sums.units + '</td></tr><tr class="iv-tot"><td>' + M.word + ' total</td><td class="iv-n">' + $(M.sums.total) + '</td></tr></table>';
+    '<tr><td>' + (M.kind === 'credit' ? 'Items back' : 'Items shipped') + '</td><td class="iv-n">' + M.sums.units + '</td></tr>' +
+    M.sums.taxes.map((t) => '<tr><td>' + esc(t.label) + '</td><td class="iv-n">' + $(t.amount) + '</td></tr>').join('') + '<tr class="iv-tot"><td>' + M.word + ' total</td><td class="iv-n">' + $(M.sums.total) + '</td></tr></table>';
   return '<section class="inv">' + head + '<div class="iv-pp">' + buyer + lic + terms + '</div><table><thead>' + th + '</thead><tbody>' + body + '</tbody></table>' +
     '<div class="iv-sums">' + owes + sums + '</div>' + (M.tax ? '<div class="iv-tax">' + esc(M.tax) + '</div>' : '') +
     (M.footer ? '<div class="iv-ft">' + esc(M.footer) + '</div>' : '') +
@@ -185,7 +192,7 @@ export function invoicePdf(M) {
   M.groups.forEach((g) => {
     room(30); d.rect(L, y - 9, R - L, 13, '#EEF2F7'); d.text(L + 4, y, g.name, { size: 8.5, bold: true }); y += 14;
     g.lines.forEach((l) => {
-      room(16 + (+l.off > 0 || l.short ? 9 : 0));
+      room(16 + (+l.off > 0 || l.short || l.shelf || l.tax_line ? 9 : 0));
       d.text(cols[0][0], y, fit(l.name, 8.5, 222, true), { size: 8.5, bold: true });
       d.text(cols[1][0], y, fit(l.item_no || '', 8, 46), { size: 8 });
       d.text(cols[2][0], y, l.upc || '', { size: 8 });
@@ -197,13 +204,15 @@ export function invoicePdf(M) {
       let extra = 0;
       if (+l.off > 0) { d.text(cols[6][0], y + 9, 'was ' + $(l.price) + (l.rew_name ? ' · ' + l.rew_name : ''), { size: 7, color: MUT, align: 'right' }); extra = 9; }
       if (l.short) { d.text(cols[5][0], y + 9, l.short + ' short', { size: 7, color: '#B4570A', align: 'right' }); extra = 9; }
+      if (l.shelf) { d.text(cols[0][0], y + 9, 'Lowest shelf price ' + $(l.shelf) + ' a pack', { size: 7, color: MUT }); extra = 9; }
+      if (l.tax_line) { d.text(cols[7][0], y + 9, '+ ' + $(l.tax_line) + ' tax', { size: 7, color: MUT, align: 'right' }); extra = 9; }
       y += 4 + extra; d.line(L, y, R, y); y += 10;
     });
     room(16); d.text(L + 4, y, g.name + ' subtotal', { size: 8.5, bold: true }); d.text(CR ? cols[4][0] : cols[5][0], y, String(g.units), { size: 8.5, bold: true, align: 'right' });
     d.text(cols[7][0], y, $(g.sub), { size: 8.5, bold: true, align: 'right' }); y += 16;
   });
-  room(90); y += 4;
-  const sumRows = [['Cigarettes', $(M.sums.cig)], ['All other', $(M.sums.other)], [CR ? 'Items back' : 'Items shipped', String(M.sums.units)]];
+  room(90 + 12 * M.sums.taxes.length); y += 4;
+  const sumRows = [['Cigarettes', $(M.sums.cig)], ['All other', $(M.sums.other)], [CR ? 'Items back' : 'Items shipped', String(M.sums.units)]].concat(M.sums.taxes.map((t) => [t.label, $(t.amount)]));
   let ys = y; sumRows.forEach(([a, b]) => { d.text(400, ys, a, { size: 9 }); d.text(R - 4, ys, b, { size: 9, align: 'right' }); ys += 12; });
   d.line(400, ys - 8, R, ys - 8, NAV, 1.5); ys += 4; d.text(400, ys, M.word + ' total', { size: 12, bold: true }); d.text(R - 4, ys, $(M.sums.total), { size: 12, bold: true, align: 'right' });
   let yo = y;

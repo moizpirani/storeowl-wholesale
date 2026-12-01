@@ -77,7 +77,7 @@ test('Printed invoice and PDF: licenses, grouped lines, short, break price, what
   assert.deepEqual(M.seller.lic, ['TN Tobacco Distributor #12345']); assert.equal(M.seller.msa, 'MSA-9');
   assert.deepEqual(M.buyer.lic.map((l) => l.name), ['Resale certificate'], 'only filled licenses');
   assert.deepEqual(M.groups.map((g) => [g.name, g.sub]), [['Cigarettes', 135.6], ['Nicotine pouches', 25], ['Other tobacco', 33]]);
-  assert.deepEqual(M.sums, { cig: 135.6, other: 58, total: 193.6, units: 10 });
+  assert.deepEqual(M.sums, { cig: 135.6, other: 58, taxes: [], total: 193.6, units: 10 });
   assert.deepEqual(M.owes, { before: 50, now: 243.6 });
   assert.equal(M.tax, 'Tennessee Dept of Revenue Tobacco Tax Paid Invoice');
   const h = invoiceHtml(M);

@@ -2,6 +2,7 @@
 // A pretend backend (makeFake) has the same calls, for tests and pictures.
 
 import { cleanStates } from './states.js';
+import { taxLines, lookIn, taxCheck, itemTax } from './taxes.js';
 import { rewardFor, rewardsCheck, DEFAULT_SETTINGS, sizeUpcs, recvCheck, recvCosts, recvLineTotal, movePrice, sells as sellsZ, itemCheck, custCheck, levelsCheck, cleanUpc, priceSale, priceCredit, creditCheck, openItems, todayIso } from './rules.js';
 
 const who = (u) => (u.email ? { email: u.email } : { phone: phone10(u.phone) });
@@ -289,12 +290,21 @@ export function makeFake(opts) {
   const owesNow = (c) => custOut(c).owes;
   const setsOf = (cid) => (S.companies.find((x) => x.id === cid) || {}).settings || {};
   const rewOf = (c) => rewardFor(c, setsOf(c.company_id));
+  // Taxes for the store's state (same as the database's _sale_tax trigger): lines get taxes, the total adds what's shown apart.
+  function taxIt(cid, c, lines) {
+    const co = S.companies.find((x) => x.id === cid) || {}, st = (c && c.state) || co.home || '';
+    const set = ((co.settings || {}).tax || {})[st];
+    const t = taxLines(lines, lookIn(S.items.filter((x) => x.company_id === cid)), st, set || null, todayIso());
+    return { lines: t.lines, total: Math.round((t.lines.reduce((a, l) => a + (+l.total || 0), 0) + t.add) * 100) / 100 };
+  }
   function priceLines(cid, level, lines, c) {
     const pr = priceSale(lines, S.items.filter((x) => x.company_id === cid), level, c ? rewOf(c) : null);
     const gone = pr.lines.find((l) => l.missing === 'gone'); if (gone) throw new Error('An item on this order isn’t in the list any more');
     const ns = pr.lines.find((l) => l.missing === 'notsold'); if (ns) throw new Error(ns.name + ' (' + ns.size + ') isn’t a size you sell');
     const np = pr.lines.find((l) => l.missing === 'price'); if (np) throw new Error(np.name + ' (' + np.size + ') has no price for this store');
-    return { lines: pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; }), total: pr.total, units: pr.count };
+    const ls = pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; });
+    const t = c ? taxIt(cid, c, ls) : { lines: ls, total: pr.total };
+    return { lines: t.lines, total: t.total, units: pr.count };
   }
   function storeMe(cid, cust) {
     if (!me || !me.phone) throw new Error('Sign in with your phone');
@@ -487,6 +497,12 @@ export function makeFake(opts) {
       if ('app' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change how the ordering app looks');
         if (!/^(#[0-9A-Fa-f]{6})?$/.test((p.app || {}).color || '')) throw new Error('Pick a color');
         p = Object.assign({}, p, { app: Object.assign({}, (c.settings || {}).app, p.app) }); }
+      if ('tax' in p) { if (me2.role !== 'owner') throw new Error('Only owners can change state rules');
+        const states = [c.home].concat(c.others || []), t = {};
+        for (const st of Object.keys(p.tax || {})) { if (!states.includes(st)) throw new Error('You don’t sell in ' + st);
+          const x = p.tax[st] || {}; const bad = taxCheck(st, x); if (bad) throw new Error(bad);
+          t[st] = { rates: x.rates || {}, show: x.show || {}, paid: { on: !x.paid || x.paid.on !== false, text: String((x.paid || {}).text || '').trim() }, shelf: !!x.shelf, checks: x.checks || {} }; }
+        p = Object.assign({}, p, { tax: Object.assign({}, (c.settings || {}).tax, t) }); }
       if ('keep_back' in p && typeof p.keep_back !== 'boolean') throw new Error('Turn Kept back on or off');
       if ('rcpt' in p) { const a = (p.rcpt || {}).after; if (!['ask', 'print', 'email', 'both', 'none'].includes(a)) throw new Error('Pick what happens after a payment'); }
       c.settings = Object.assign({}, c.settings, p);
@@ -513,6 +529,7 @@ export function makeFake(opts) {
       Object.assign(it, { name: p.name.trim(), item_no: (p.item_no || '').trim(), category: p.category || 'other', nacs: (p.nacs || '').trim(),
         vendor: (p.vendor || '').trim(), unit: (p.unit || '').trim() || 'each', ml: nz(p.ml), oz: nz(p.oz), age: +p.age || 0,
         active: p.active !== false, break_group: String(p.break_group || '').trim().slice(0, 60), updated_at: new Date().toISOString() });
+      if ('tax' in p || isnew) it.tax = itemTax(p.tax);
       it.sizes = sizes.map((z) => {
         const pr = {}; Object.keys(z.prices).forEach((k) => { const v = nz(z.prices[k]); if (v != null) pr[k] = v; });
         const breaks = (z.breaks || []).map((b) => ({ min: +b.min, off: Math.round(+b.off * 10000) / 10000 })).sort((a, b) => a.min - b.min);
@@ -887,6 +904,7 @@ export function makeFake(opts) {
       if (!s) { s = { id: id(), company_id: cid, kind, number: null, status: 'suspended', why: '', lic_reason: '', by_name: who, void_at: null, void_by: '', void_why: '', created_at: now, sent_at: null, posted_at: null, posted_by: '', invoice_date: null }; S.sales.push(s); }
       Object.assign(s, { customer_id: cu.id, lines: pr.lines.map((l) => { const o = Object.assign({}, l); delete o.sizes; delete o.photo_url; delete o.missing; delete o.group; return o; }),
         total: pr.total, units: pr.count, updated_at: now });
+      { const t = taxIt(cid, cu, s.lines); s.lines = t.lines; s.total = t.total; }
       if (String(p.lic_reason || '').trim()) s.lic_reason = p.lic_reason.trim().slice(0, 200);
       if (p.action === 'suspend') { if (!wasApp) s.status = 'suspended'; else s.changed_at = now; log(cid, 'sale suspended', { sale: s.id, customer: cu.id, total: s.total }); }
       else if (p.action === 'review') { s.status = 'review'; s.why = p.why.trim().slice(0, 300); s.sent_at = now; log(cid, 'sale sent for review', { sale: s.id, customer: cu.id, why: s.why, total: s.total }); }
@@ -1054,11 +1072,11 @@ export function makeFake(opts) {
           tag: can <= 0 ? 'out' : can <= low * n ? 'low' : 'in',
           sizes: sz.map((z) => ({ id: z.id, name: z.name, n: z.n, upc: z.upc || '', upcs: (z.upcs || []).slice(), price: +z.prices[lv], breaks: copy(z.breaks || []),
             rprice: rw && rw.type === 'level' && z.prices[rw.rate] != null ? +z.prices[rw.rate] : null })),
-          single: ((it.sizes.find((z) => z.n === 1 && z.upc)) || {}).upc || '', break_group: it.break_group || '' };
+          single: ((it.sizes.find((z) => z.n === 1 && z.upc)) || {}).upc || '', break_group: it.break_group || '', tax: it.tax || {} };
       }).filter(Boolean).sort((a, b) => (a.category === b.category ? a.name.toLowerCase().localeCompare(b.name.toLowerCase()) : a.category < b.category ? -1 : 1));
       return { store: { name: c.name, store_no: c.store_no || '', state: c.state || '', terms: c.terms || '', app: copy(c.app || {}), licenses: copy(c.licenses || []), tobacco: c.tobacco !== false },
         me: personOut(sp), reward: prog, owes: sp.role !== 'orders' ? owesNow(c) : null,
-        company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact, no_adds: !!(st.stock || {}).no_adds }, items };
+        company: { name: co.name, phone: co.phone || '', home: co.home, lic_need: st.lic_need || null, remind_days: st.remind_days == null ? null : st.remind_days, exact, no_adds: !!(st.stock || {}).no_adds, tax: st.tax || {} }, items };
     },
     async appOrderSend(cid, cust, p) {
       const sp = storeMe(cid, cust), c = S.customers.find((x) => x.id === cust), co = S.companies.find((x) => x.id === cid);

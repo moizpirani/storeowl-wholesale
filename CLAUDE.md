@@ -321,3 +321,26 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
     `_rewards_eval(company, 'month')` (credit type makes a credit memo); `rewards_run` (owner, 'now' includes today); `rewards_info`. App:
     Home rewards card (level, how much more to the next, grace), level-type prices (`rprice`), cart "You save $X with Gold rewards" under Total.
     Invoices show the reward name by the "was" price. Tests: `db-rewards`, `ui-rewards`.
+- **Phase 6, part 1 = State rules, Tennessee first (built 2026-11-30, Moiz approved the pictures, then "yes"; branch `phase6-state-rules`,
+  NOT on test yet; schema section "Phase 6, part 1" not run on the test database yet):** `src/taxes.js` (pure) = `TAX_LAYOUTS` (TN: cig per
+  pack of 20 · stamps; otp = cigars / otp / snuff % of what you paid · when received; vapor % of what you paid · when received; hemp $ per mg ·
+  when sold; cart = inhalable hemp cartridges % more · when sold; pouches not taxed), `taxSetOf` (defaults; the old Settings → Invoices
+  tax_line / tax_text carries over for the home state), `rateOn` (dated rates), `taxLines` / `lookIn` / `taxRows`, `shelfPrice` (store's
+  lowest shelf price = what they paid + 15%), `lineChecks` (vapor not in TN directory, hemp brand not registered, cigarettes below cost for
+  managers), `taxCheck`, `itemTax`. **The wholesaler types every rate** (none kept by StoreOwl). `src/staterules.js` = Settings → **State rules**
+  (owners change, managers look; one chip per state the company sells in; table What you sell · How TN taxes it · Your rate · Paid when ·
+  On the invoice (Included in the price / A line on each item / One total at the bottom); + A new rate from a date; On the invoice card = tax
+  paid line + text (moved here from Settings → Invoices), shelf price; Checks card; sticky bar "Save Tennessee"). States without a layout say
+  it comes after Tennessee (only the tax paid line). Settings `tax` = {ST: {rates: {k: [{rate, from}]}, show, paid {on, text}, shelf, checks}}
+  via `company_settings_set` (`_tax_ok`). Items: `items.tax` {mg, cart, vapor_dir, hemp_reg} (`_item_tax`, item_put keeps it when not sent);
+  item panel boxes for vapor (Tennessee vapor directory Listed / Not listed + the Jan 1, 2027 ban note) and hemp (mg, brand registered, vape
+  cartridge) when the company sells in TN; Items filter **Vapor directory**. **Taxes on sales:** trigger `sales_a_tax` (runs before
+  `sales_app_changed`) → `_sale_tax`: each line gets `taxes` [{k, a, incl}] + `tax_add`; total = lines + tax shown apart; never worked out
+  again once posted / void. Tax "included" is only written down when paid at the sale (hemp) — TN cigarette / OTP / vapor tax is on what the
+  wholesaler paid (stamps / receiving), for Phase 7's returns. Credits give the tax back. Counter: tax rows above the total (`#ct-taxes`; staff
+  see "Tax is added when you save" when it needs costs), orange line notes from `lineChecks`; rewards now say "Gold rewards · $x off each"
+  (was wrongly "Quantity break"). Invoice (HTML + PDF): tax rows at the bottom, "+ $x tax" per line for "A line on each item", "Lowest shelf
+  price $x a pack", tax paid line on invoices with tobacco or vapor. App: warning on items, "Taxes are added on the invoice" when any tax is
+  shown apart (`app_catalog` adds item `tax` and company `tax`). Fake db mirrors it (`taxIt`). Demo: TN rates typed, an Elf Bar listed in
+  the directory. Still to come: EDI C lines for added tax (Phase 8), Kentucky / Virginia layouts, tax owed at receiving for the TOB 552
+  (Phase 7), pack-of-25 cigarettes. Tests: `db-taxes`, `ui-staterules`.

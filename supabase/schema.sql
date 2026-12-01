@@ -4136,3 +4136,313 @@ begin
       where i.company_id = p_company and i.active
         and exists (select 1 from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null)), '[]'::jsonb));
 end $$;
+
+
+-- =====================================================================
+-- Phase 6, part 1 (2026-11-30): State rules, Tennessee first. Moiz approved the pictures, then "yes".
+-- Each state gives a LAYOUT (_tax_layout: what it taxes and how); the wholesaler types his own rates in Settings → State
+-- rules (owners). settings.tax = {ST: {rates: {k: [{rate, from}]}, show: {k: incl | line | bottom}, paid: {on, text},
+-- shelf: bool, checks: {vapor_dir, cig_cost, hemp_reg}}}. Items get tax boxes: items.tax = {mg, cart, vapor_dir, hemp_reg}.
+-- Every invoice / credit line gets its taxes (trigger sales_a_tax → _sale_tax): [{k, a, incl}] + tax_add; tax shown apart
+-- is added to the total. Tax included in the price is only written down when it's paid at the sale (hemp), since
+-- Tennessee's cigarette, tobacco and vapor taxes are paid on what the wholesaler paid (stamps / when it's received).
+-- Same rules as src/taxes.js.
+-- =====================================================================
+alter table items add column if not exists tax jsonb not null default '{}'::jsonb;
+
+create or replace function _tax_layout(p_state text) returns jsonb language sql immutable as $$
+  select case p_state
+    when 'TN' then '[{"k":"cig","name":"Cigarettes · little cigars","cats":["cigarettes"],"how":"pack","when":"stamp"},
+      {"k":"otp","name":"Cigars · pipe · roll your own · chew · snuff","cats":["cigars","otp","snuff"],"how":"paid","when":"receive"},
+      {"k":"vapor","name":"Vapor","cats":["vapor"],"how":"paid","when":"receive"},
+      {"k":"hemp","name":"Hemp (THC / CBD)","cats":["hemp"],"how":"mg","when":"sell"},
+      {"k":"cart","name":"Hemp vape cartridges","cats":["hemp"],"only":"cart","how":"paid","when":"sell"},
+      {"k":"pouch","name":"Nicotine pouches","cats":["pouches"],"how":"none"}]'::jsonb
+    else '[]'::jsonb end $$;
+
+-- The rate on a day: the entry with the latest start on or before it ('' = from the start).
+create or replace function _tax_rate(p jsonb, p_date date) returns numeric language sql immutable as $$
+  select _num(x->'rate') from jsonb_array_elements(coalesce(p, '[]'::jsonb)) x
+  where _num(x->'rate') is not null and (coalesce(x->>'from','') = '' or (x->>'from')::date <= p_date)
+  order by coalesce(nullif(x->>'from',''), '0001-01-01') desc limit 1 $$;
+
+create or replace function _item_tax(t jsonb) returns jsonb language sql immutable as $$
+  select jsonb_build_object('mg', case when _num(t->'mg') >= 0 then _num(t->'mg') end, 'cart', coalesce((t->>'cart')::boolean, false),
+    'vapor_dir', case when t->>'vapor_dir' in ('yes','no') then t->>'vapor_dir' else '' end,
+    'hemp_reg', case when t->>'hemp_reg' in ('yes','no') then t->>'hemp_reg' else '' end) $$;
+
+-- Taxes on each line of a sale for the store's state. Returns {lines, add}.
+create or replace function _sale_tax(p_company uuid, p_customer uuid, p_lines jsonb, p_date date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare st text; v_set jsonb; lay jsonb; r jsonb; l jsonb; outl jsonb := '[]'::jsonb; v_add numeric := 0; z item_sizes; it items;
+  q numeric; rt numeric; a numeric; tx jsonb; shw text; inc boolean; la numeric;
+begin
+  select coalesce(nullif(c.state,''), (select cs.state from company_states cs where cs.company_id = p_company and cs.is_home limit 1)) into st from customers c where c.id = p_customer;
+  lay := _tax_layout(st);
+  v_set := (select settings->'tax'->st from companies where id = p_company);
+  for l in select * from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) loop
+    l := l - 'taxes' - 'tax_add'; tx := '[]'::jsonb; la := 0;
+    if jsonb_array_length(lay) > 0 and v_set is not null and nullif(l->>'size_id','') is not null and not coalesce((l->>'other')::boolean, false) then
+      select * into z from item_sizes where id = (l->>'size_id')::uuid;
+      select * into it from items where id = z.item_id;
+      if it.id is not null then
+        q := coalesce((l->>'shipped')::numeric, 0);
+        if coalesce((l->>'total')::numeric, 0) < 0 and q > 0 then q := -q; end if;
+        for r in select * from jsonb_array_elements(lay) loop
+          if not (r->'cats' ? it.category) or r->>'how' = 'none' then continue; end if;
+          if r->>'only' = 'cart' and not coalesce((it.tax->>'cart')::boolean, false) then continue; end if;
+          shw := coalesce(v_set->'show'->>(r->>'k'), 'incl'); inc := shw = 'incl';
+          if inc and r->>'when' <> 'sell' then continue; end if;
+          rt := _tax_rate(v_set->'rates'->(r->>'k'), p_date);
+          if coalesce(rt, 0) = 0 then continue; end if;
+          a := round(case r->>'how' when 'pack' then rt * z.n * q
+                 when 'paid' then rt / 100 * coalesce(z.cost, 0) * q
+                 when 'mg' then rt * coalesce(_num(it.tax->'mg'), 0) * z.n * q else 0 end, 2);
+          if a = 0 then continue; end if;
+          tx := tx || jsonb_build_array(jsonb_build_object('k', r->>'k', 'a', a, 'incl', inc));
+          if not inc then la := la + a; end if;
+        end loop;
+      end if;
+    end if;
+    if jsonb_array_length(tx) > 0 then l := l || jsonb_build_object('taxes', tx, 'tax_add', la); v_add := v_add + la; end if;
+    outl := outl || jsonb_build_array(l);
+  end loop;
+  return jsonb_build_object('lines', outl, 'add', v_add);
+end $$;
+
+-- Every invoice / credit memo: taxes worked out while it can still change (never once it's posted or void).
+create or replace function _sales_tax() returns trigger language plpgsql security definer set search_path = public as $$
+declare t jsonb;
+begin
+  if new.kind not in ('invoice','credit') then return new; end if;
+  if tg_op = 'UPDATE' then
+    if old.status in ('posted','void') then return new; end if;
+    if new.lines is not distinct from old.lines and new.customer_id is not distinct from old.customer_id and new.status = old.status then return new; end if;
+  end if;
+  t := _sale_tax(new.company_id, new.customer_id, new.lines, coalesce(new.invoice_date, current_date));
+  new.lines := t->'lines';
+  new.total := round(coalesce((select sum(coalesce((x->>'total')::numeric, 0)) from jsonb_array_elements(new.lines) x), 0) + (t->>'add')::numeric, 2);
+  return new;
+end $$;
+drop trigger if exists sales_a_tax on sales;
+create trigger sales_a_tax before insert or update on sales for each row execute function _sales_tax();
+
+-- Settings → State rules, checked (owners; see company_settings_set).
+create or replace function _tax_ok(p_company uuid, p jsonb) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare st text; s jsonb; r jsonb; x jsonb; o jsonb := '{}'::jsonb; seen text[];
+begin
+  if jsonb_typeof(p) <> 'object' then raise exception 'state rules look wrong'; end if;
+  for st, s in select * from jsonb_each(p) loop
+    if not exists (select 1 from company_states where company_id = p_company and state = st) then raise exception 'you don''t sell in %', st; end if;
+    if length(coalesce(s->'paid'->>'text','')) > 120 then raise exception 'the tax paid line is too long (120 letters at most)'; end if;
+    for r in select * from jsonb_array_elements(_tax_layout(st)) loop
+      seen := '{}';
+      for x in select * from jsonb_array_elements(coalesce(s->'rates'->(r->>'k'), '[]'::jsonb)) loop
+        if coalesce(x->>'rate','') = '' then
+          if coalesce(x->>'from','') <> '' then raise exception 'type the rate for % from %', r->>'name', x->>'from'; end if;
+          continue; end if;
+        if (x->>'rate') !~ '^\s*[0-9]*\.?[0-9]+\s*$' then raise exception 'the rate for % should be a number', r->>'name'; end if;
+        if r->>'how' = 'paid' and _num(x->'rate') > 100 then raise exception 'the rate for % is a percent: 100 at most', r->>'name'; end if;
+        if coalesce(x->>'from','') <> '' and (x->>'from') !~ '^\d{4}-\d{2}-\d{2}$' then raise exception 'pick a start date for %', r->>'name'; end if;
+        if coalesce(x->>'from','') = any(seen) then raise exception '% has two rates from the same day', r->>'name'; end if;
+        seen := seen || coalesce(x->>'from','');
+      end loop;
+      if coalesce(s->'show'->>(r->>'k'), 'incl') not in ('incl','line','bottom') then raise exception 'pick how % shows on the invoice', r->>'name'; end if;
+    end loop;
+    o := o || jsonb_build_object(st, jsonb_build_object('rates', coalesce(s->'rates', '{}'::jsonb), 'show', coalesce(s->'show', '{}'::jsonb),
+      'paid', jsonb_build_object('on', coalesce((s->'paid'->>'on')::boolean, true), 'text', trim(coalesce(s->'paid'->>'text',''))),
+      'shelf', coalesce((s->>'shelf')::boolean, false), 'checks', coalesce(s->'checks', '{}'::jsonb)));
+  end loop;
+  return o;
+end $$;
+
+create or replace function _item_json(p_id uuid, p_cost boolean) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', i.id, 'name', i.name, 'item_no', i.item_no, 'category', i.category, 'nacs', i.nacs,
+    'vendor', i.vendor, 'unit', i.unit, 'ml', i.ml, 'oz', i.oz, 'age', i.age, 'active', i.active, 'updated_at', i.updated_at,
+    'cost_hidden', not p_cost, 'photo', i.photo, 'break_group', i.break_group, 'tax', i.tax,
+    'sizes', coalesce((select jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n, 'upc', z.upc,
+      'cost', case when p_cost then z.cost end, 'prices', z.prices, 'breaks', z.breaks, 'sells', z.sells,
+      'upcs', coalesce((select jsonb_agg(x.upc order by x.added_at) from size_upcs x where x.size_id = z.id), '[]'::jsonb)) order by z.pos, z.n) from item_sizes z where z.item_id = i.id), '[]'::jsonb))
+  from items i where i.id = p_id $$;
+
+create or replace function item_put(p_company uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare x text; iid uuid; z jsonb; v_pos int := 0; keep uuid[] := '{}'; u text; other text; zid uuid; before jsonb; isnew boolean;
+begin
+  perform _need(p_company, 'manager');
+  if length(trim(coalesce(p->>'name',''))) = 0 then raise exception 'type the item name'; end if;
+  if jsonb_array_length(coalesce(p->'sizes','[]'::jsonb)) = 0 then raise exception 'add at least one size'; end if;
+  iid := nullif(p->>'id','')::uuid;
+  isnew := iid is null;
+  if not isnew then
+    if not exists (select 1 from items where id = iid and company_id = p_company) then raise exception 'item not found'; end if;
+    before := _item_json(iid, true);
+    update items set name = trim(p->>'name'), item_no = trim(coalesce(p->>'item_no','')), category = coalesce(nullif(p->>'category',''),'other'),
+      nacs = trim(coalesce(p->>'nacs','')), vendor = trim(coalesce(p->>'vendor','')), unit = coalesce(nullif(trim(p->>'unit'),''),'each'),
+      ml = _num(p->'ml'), oz = _num(p->'oz'), age = coalesce((p->>'age')::int, 0), active = coalesce((p->>'active')::boolean, true),
+      break_group = left(trim(coalesce(p->>'break_group','')), 60), tax = case when p ? 'tax' then _item_tax(p->'tax') else tax end, updated_at = now() where id = iid;
+  else
+    insert into items(company_id, name, item_no, category, nacs, vendor, unit, ml, oz, age, break_group, tax)
+      values (p_company, trim(p->>'name'), trim(coalesce(p->>'item_no','')), coalesce(nullif(p->>'category',''),'other'), trim(coalesce(p->>'nacs','')),
+        trim(coalesce(p->>'vendor','')), coalesce(nullif(trim(p->>'unit'),''),'each'), _num(p->'ml'), _num(p->'oz'), coalesce((p->>'age')::int, 0), left(trim(coalesce(p->>'break_group','')), 60), _item_tax(p->'tax'))
+      returning id into iid;
+  end if;
+  for z in select * from jsonb_array_elements(p->'sizes') loop
+    if nullif(z->>'id','') is not null then keep := keep || (z->>'id')::uuid; end if;
+    u := regexp_replace(coalesce(z->>'upc',''), '\D', '', 'g');
+    if length(trim(coalesce(z->>'name',''))) = 0 then raise exception 'every size needs a name, like Carton or Box'; end if;
+    if coalesce((z->>'n')::int, 0) < 1 then raise exception 'how many in a %? Type a whole number, 1 or more', z->>'name'; end if;
+    if u <> '' and length(u) not between 6 and 14 then raise exception 'the UPC on % should be 6 to 14 digits', z->>'name'; end if;
+    perform _breaks_clean(z->'breaks', z->>'name');
+    if u <> '' then
+      other := _upc_owner(p_company, u, iid);
+      if other is not null then raise exception 'UPC % is already on %', u, other; end if;
+    end if;
+    for x in select regexp_replace(e, '\D', '', 'g') from jsonb_array_elements_text(coalesce(z->'upcs','[]'::jsonb)) e loop
+      if x = '' then continue; end if;
+      if length(x) not between 6 and 14 then raise exception 'barcode % should be 6 to 14 digits', x; end if;
+      other := _upc_owner(p_company, x, iid);
+      if other is not null then raise exception 'barcode % is already on %', x, other; end if;
+    end loop;
+  end loop;
+  with a as (select regexp_replace(coalesce(q->>'upc',''), '\D', '', 'g') bc from jsonb_array_elements(p->'sizes') q
+             union all select regexp_replace(e, '\D', '', 'g') from jsonb_array_elements(p->'sizes') q, jsonb_array_elements_text(coalesce(q->'upcs','[]'::jsonb)) e)
+  select count(*) - count(distinct a.bc) into v_pos from a where a.bc <> '';
+  if v_pos > 0 then raise exception 'the same barcode is typed twice on this item'; end if;
+  v_pos := 0;
+  if not exists (select 1 from jsonb_array_elements(p->'sizes') q where coalesce((q->>'sells')::boolean, true)) then
+    raise exception 'at least one size has to be one you sell'; end if;
+  delete from item_sizes where item_id = iid and not (id = any(keep));
+  delete from size_upcs where size_id in (select id from item_sizes where item_id = iid);
+  update item_sizes set upc = '' where item_id = iid;          -- UPCs go back on below, so two sizes can swap them in one save
+  for z in select * from jsonb_array_elements(p->'sizes') loop
+    v_pos := v_pos + 1;
+    u := regexp_replace(coalesce(z->>'upc',''), '\D', '', 'g');
+    zid := nullif(z->>'id','')::uuid;
+    if zid is not null and exists (select 1 from item_sizes where id = zid and item_id = iid) then
+      update item_sizes set pos = v_pos, name = trim(z->>'name'), n = (z->>'n')::int, sells = coalesce((z->>'sells')::boolean, true), cost = _num(z->'cost'), breaks = _breaks_clean(z->'breaks', z->>'name'),
+        prices = coalesce((select jsonb_object_agg(k, _num(v)) from jsonb_each(coalesce(z->'prices','{}'::jsonb)) e(k,v) where _num(v) is not null), '{}'::jsonb)
+        where id = zid;
+    else
+      insert into item_sizes(item_id, company_id, pos, name, n, upc, cost, breaks, prices, sells)
+        values (iid, p_company, v_pos, trim(z->>'name'), (z->>'n')::int, '', _num(z->'cost'), _breaks_clean(z->'breaks', z->>'name'),
+          coalesce((select jsonb_object_agg(k, _num(v)) from jsonb_each(coalesce(z->'prices','{}'::jsonb)) e(k,v) where _num(v) is not null), '{}'::jsonb), coalesce((z->>'sells')::boolean, true))
+        returning id into zid;
+    end if;
+    update item_sizes set upc = u where id = zid;
+    insert into size_upcs(company_id, upc, size_id)
+      select p_company, b, zid from (select distinct regexp_replace(e, '\D', '', 'g') b from jsonb_array_elements_text(coalesce(z->'upcs','[]'::jsonb)) e) t
+      where b <> '' and b <> u;
+  end loop;
+  perform _log(p_company, case when isnew then 'item added' else 'item changed' end,
+    jsonb_build_object('item', iid, 'name', trim(p->>'name'), 'before', before));
+  return _item_json(iid, true);
+end $$;
+
+create or replace function app_catalog(p_company uuid, p_customer uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare sp store_people := _store_me(p_company, p_customer); c customers; co companies; st jsonb; exact boolean; low int; rw jsonb; rr jsonb; prog jsonb; v numeric; idx int; nx jsonb;
+begin
+  select * into c from customers where id = p_customer;
+  select * into co from companies where id = p_company;
+  exact := coalesce((co.settings->'stock'->>'exact')::boolean, false);
+  low := coalesce((co.settings->'stock'->>'low')::int, 5);
+  select coalesce(jsonb_object_agg(x->>'item_id', x->'can_sell'), '{}'::jsonb) into st from jsonb_array_elements(_stock_raw(p_company)) x;
+  -- Rewards: what this store gets now, and how close it is (shown only when the wholesaler shows rewards in the app).
+  rw := _reward_for(c); rr := co.settings->'rewards';
+  if coalesce((rr->>'on')::boolean, false) and coalesce((rr->>'show')::boolean, true) and not coalesce((c.reward->>'out')::boolean, false) then
+    v := _rewards_value(c, rr, current_date - coalesce((rr->>'days')::int, 30), current_date);
+    idx := coalesce((c.reward->>'lock')::int, (c.reward->>'level')::int);
+    nx := (select x from jsonb_array_elements(rr->'levels') with ordinality t(x, n) where (n - 1) > coalesce(idx, -1) order by n limit 1);
+    prog := jsonb_build_object('type', rr->>'type', 'goal', rr->>'goal', 'days', rr->'days', 'cats_out', rr->'cats_out', 'levels', rr->'levels',
+      'now', rw, 'value', v, 'locked', c.reward ? 'lock', 'grace', coalesce((c.reward->>'grace')::boolean, false),
+      'stay', case when idx is not null then _num(rr->'levels'->idx->'min') end, 'next', nx, 'by', (date_trunc('month', current_date) + interval '1 month - 1 day')::date);
+  end if;
+  return jsonb_build_object(
+    'store', jsonb_build_object('name', c.name, 'store_no', c.store_no, 'state', c.state, 'terms', c.terms, 'app', c.app, 'licenses',
+      coalesce((select jsonb_agg(jsonb_build_object('kind', l.kind, 'number', l.number, 'expires', l.expires)) from customer_licenses l where l.customer_id = c.id), '[]'::jsonb),
+      'tobacco', c.tobacco),
+    'me', _person_json(sp), 'reward', prog,
+    'owes', case when sp.role <> 'orders' then _owes_now(c.id) end,
+    'company', jsonb_build_object('name', co.name, 'phone', co.phone, 'home', (select state from company_states where company_id = co.id and is_home), 'lic_need', co.settings->'lic_need', 'remind_days', co.settings->'remind_days', 'exact', exact, 'no_adds', coalesce((co.settings->'stock'->>'no_adds')::boolean, false), 'tax', coalesce(co.settings->'tax', '{}'::jsonb)),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'category', i.category, 'photo', i.photo, 'unit', i.unit,
+        'stock', case when exact then floor(coalesce((st->>(i.id::text))::numeric, 0) / greatest(ms.n, 1)) end,
+        'tag', case when coalesce((st->>(i.id::text))::numeric, 0) <= 0 then 'out' when coalesce((st->>(i.id::text))::numeric, 0) <= low * greatest(ms.n, 1) then 'low' else 'in' end,
+        'sizes', (select jsonb_agg(jsonb_build_object('id', z.id, 'name', z.name, 'n', z.n, 'upc', z.upc, 'upcs', coalesce((select jsonb_agg(u.upc) from size_upcs u where u.size_id = z.id), '[]'::jsonb),
+            'price', _num(z.prices -> (c.level::text)), 'breaks', z.breaks,
+            'rprice', case when rw->>'type' = 'level' then _num(z.prices -> ((rw->>'rate')::numeric::int::text)) end) order by z.pos, z.n)
+          from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null),
+        'single', coalesce((select y.upc from item_sizes y where y.item_id = i.id and y.n = 1 and y.upc <> '' limit 1), ''),
+        'break_group', i.break_group, 'tax', i.tax) order by i.category, lower(i.name))
+      from items i
+      join lateral (select z.n from item_sizes z where z.item_id = i.id and z.sells order by z.pos, z.n limit 1) ms on true
+      where i.company_id = p_company and i.active
+        and exists (select 1 from item_sizes z where z.item_id = i.id and z.sells and _num(z.prices -> (c.level::text)) is not null)), '[]'::jsonb));
+end $$;
+
+create or replace function company_settings_set(p_company uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare s jsonb := '{}'::jsonb; before jsonb; st text; ks jsonb; r text := _need(p_company, 'manager');
+begin
+  select settings into before from companies where id = p_company;
+  if p ? 'lic_mode' then
+    if p->>'lic_mode' not in ('warn','ask','off') then raise exception 'pick only warn, ask for a manager''s OK, or don''t warn at the Counter'; end if;
+    if p->>'lic_mode' = 'off' and r <> 'owner' then raise exception 'only owners can turn off the warning at the Counter'; end if;
+    s := s || jsonb_build_object('lic_mode', p->>'lic_mode'); end if;
+  if p ? 'lic_need' then
+    if jsonb_typeof(p->'lic_need') <> 'object' then raise exception 'pick licenses for each state'; end if;
+    for st, ks in select * from jsonb_each(p->'lic_need') loop
+      if not exists (select 1 from company_states where company_id = p_company and state = st) then raise exception 'you don''t sell in %', st; end if;
+      if jsonb_typeof(ks) <> 'array' or exists (select 1 from jsonb_array_elements_text(ks) k where k not in ('resale','location','tobacco','vapor','hemp','beer'))
+        then raise exception 'pick licenses from the list'; end if;
+    end loop;
+    s := s || jsonb_build_object('lic_need', p->'lic_need'); end if;
+  if p ? 'remind_days' then
+    if (p->>'remind_days')::int not between 0 and 120 then raise exception 'reminders can be 0 to 120 days ahead'; end if;
+    s := s || jsonb_build_object('remind_days', (p->>'remind_days')::int); end if;
+  if p ? 'default_level' then
+    if not exists (select 1 from price_levels where company_id = p_company and n = (p->>'default_level')::int) then raise exception 'pick a price level'; end if;
+    s := s || jsonb_build_object('default_level', (p->>'default_level')::int); end if;
+  if p ? 'inv' then
+    if jsonb_typeof(p->'inv') <> 'object' then raise exception 'invoice settings look wrong'; end if;
+    if length(coalesce(p->'inv'->>'lic','')) > 600 or length(coalesce(p->'inv'->>'footer','')) > 600 or length(coalesce(p->'inv'->>'tax_text','')) > 120
+      then raise exception 'that text is too long for the invoice'; end if;
+    if coalesce((p->'inv'->>'copies')::int, 1) not between 1 and 5 then raise exception 'print 1 to 5 copies'; end if;
+    s := s || jsonb_build_object('inv', (select jsonb_object_agg(k, v) from jsonb_each(p->'inv') x(k, v)
+      where k in ('lic','msa','photos','barcodes','owes','sign','tax_line','tax_text','footer','after','copies'))); end if;
+  if p ? 'stmt' then
+    if r <> 'owner' then raise exception 'only owners can change monthly statements'; end if;
+    if jsonb_typeof(p->'stmt') <> 'object' then raise exception 'statement settings look wrong'; end if;
+    if coalesce((p->'stmt'->>'day')::int, 1) not in (1,2,3,5) then raise exception 'send on the 1st, 2nd, 3rd or 5th'; end if;
+    if coalesce(p->'stmt'->>'who','owe') not in ('owe','all') then raise exception 'pick who gets statements'; end if;
+    if length(coalesce(p->'stmt'->>'note','')) > 300 then raise exception 'the note is too long'; end if;
+    s := s || jsonb_build_object('stmt', coalesce(before->'stmt','{}'::jsonb) || (select jsonb_object_agg(k, v) from jsonb_each(p->'stmt') x(k, v) where k in ('auto','day','who','copy','note'))); end if;
+  if p ? 'rcpt' then
+    if coalesce(p->'rcpt'->>'after','print') not in ('ask','print','email','both','none') then raise exception 'pick what happens after a payment'; end if;
+    s := s || jsonb_build_object('rcpt', jsonb_build_object('after', coalesce(p->'rcpt'->>'after','print'))); end if;
+  if p ? 'keep_back' then
+    if r <> 'owner' then raise exception 'only owners can turn Kept back on or off'; end if;
+    if jsonb_typeof(p->'keep_back') <> 'boolean' then raise exception 'turn Kept back on or off'; end if;
+    s := s || jsonb_build_object('keep_back', p->'keep_back'); end if;
+  if p ? 'stock' then
+    if r <> 'owner' then raise exception 'only owners can change what the ordering app shows'; end if;
+    if coalesce((p->'stock'->>'low')::int, 5) not between 0 and 999 then raise exception 'low can be 0 to 999'; end if;
+    s := s || jsonb_build_object('stock', coalesce(before->'stock','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'stock') x(k, v) where k in ('exact','low','no_adds'))); end if;
+  if p ? 'rewards' then
+    if r <> 'owner' then raise exception 'only owners can change rewards'; end if;
+    s := s || jsonb_build_object('rewards', _rewards_ok(p->'rewards') || jsonb_strip_nulls(jsonb_build_object('lastrun', before->'rewards'->'lastrun'))); end if;
+  if p ? 'app' then
+    if r <> 'owner' then raise exception 'only owners can change how the ordering app looks'; end if;
+    if coalesce(p->'app'->>'color','') !~ '^(#[0-9A-Fa-f]{6})?$' then raise exception 'pick a color'; end if;
+    s := s || jsonb_build_object('app', coalesce(before->'app','{}'::jsonb) || (select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from jsonb_each(p->'app') x(k, v) where k in ('color','logo'))); end if;
+  if p ? 'tax' then
+    if r <> 'owner' then raise exception 'only owners can change state rules'; end if;
+    s := s || jsonb_build_object('tax', coalesce(before->'tax','{}'::jsonb) || _tax_ok(p_company, p->'tax')); end if;
+  update companies set settings = settings || s where id = p_company;
+  perform _log(p_company, 'settings changed', jsonb_build_object('before', before, 'after', s));
+  return _company_json(p_company);
+end $$;
+
+revoke execute on function _tax_layout(text), _tax_rate(jsonb,date), _item_tax(jsonb), _sale_tax(uuid,uuid,jsonb,date), _sales_tax(), _tax_ok(uuid,jsonb) from public, anon, authenticated;

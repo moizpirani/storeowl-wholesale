@@ -681,3 +681,11 @@ tr.odadd td{background:#EEF8F6}
 @media (max-width:1000px){.rwgrid{grid-template-columns:1fr}}
 .rwrate{white-space:nowrap}.rwrate>*{vertical-align:middle}.rwrate .sm{display:inline;margin-left:6px}.rwrate .inp.rwnum{display:inline-block!important;width:70px!important}
 .rwrate .inp{display:inline-block;width:70px}.rwgoal select.inp{display:inline-block}
+/* Phase 6: Settings → State rules */
+.srchips{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 14px}
+.srt td{vertical-align:middle}.srcell{white-space:nowrap}.srcell .sm{display:inline}
+.inp.srrate{display:inline-block;width:80px}.srlater{font-size:13px;color:var(--muted);margin-top:6px;white-space:nowrap}.srlater .inp.srrate{width:70px;height:30px}
+.sradd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}.sradd .sm{display:inline-flex;gap:6px;align-items:center}
+.inp.srtext{width:100%;max-width:440px;margin:6px 0 10px 26px}
+.tscroll{overflow-x:auto}
+.ctnote.need{color:var(--orange,#C2410C)}

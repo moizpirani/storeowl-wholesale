@@ -14,6 +14,9 @@ export async function seedDemo(db) {
   await it('Geek Bar Pulse X Blue Razz', 'vapor', 'device', [z('Box', 5, '', 38.5, 49.88, 48.5, 47)], { ml: 18 });
   await it('ZYN Cool Mint 6 mg', 'pouches', 'can', [z('Roll', 5, '897190000641', 21.8, 26.5, 26.25, 25.9), { name: 'Can', n: 1, upc: '89719000064', sells: false }]);
   await it('KLAZ Tabs Mango', 'hemp', 'pack', [z('Box', 25, '860009773128', null, 45, 44, 43)]);
+  await it('Elf Bar BC5000 Watermelon', 'vapor', 'device', [z('Box', 10, '850011220339', 72, 95, 93, 91)], { ml: 13, tax: { vapor_dir: 'yes' } });
+  await db.settingsSet(c.id, { tax: { TN: { rates: { cig: [{ rate: 0.62, from: '' }], otp: [{ rate: 6.6, from: '' }], vapor: [{ rate: 10, from: '' }], hemp: [{ rate: 0.02, from: '' }], cart: [{ rate: 10, from: '' }] },
+    show: {}, paid: { on: true, text: 'Tennessee Dept of Revenue Tobacco Tax Paid Invoice' }, shelf: false, checks: { vapor_dir: true, cig_cost: true, hemp_reg: true } } } });
   await db.companyPut(c.id, { phone: '(865) 555-0100', email: 'office@knoxtestwholesale.com', addr: '2300 N Broadway', city: 'Knoxville', state: 'TN', zip: '37917' });
   await db.settingsSet(c.id, { inv: { lic: 'TN Tobacco Distributor #TD-12345\nTN Sales Tax #1000223344', msa: '0457' } });
   const cu = async (p, lic) => { const x = await db.customerPut(c.id, p); for (const l of lic || []) await db.licensePut(c.id, x.id, l); return x; };

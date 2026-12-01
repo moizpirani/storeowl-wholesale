@@ -9,6 +9,7 @@
 import {
   catName, termName, money, dollars, settingsOf, saleWarnings, problemText, priceSale, saleCheck, findUpc, scanSize, sellSizes, cleanUpc, upcShow,
   plural, todayIso, shortDate, initials, mainSize, priceCredit, creditCheck, CREDIT_WHY, creditWhy, rewardFor } from './rules.js';
+import { taxSetOf, taxLines, lookIn, taxRows, lineChecks, custState } from './taxes.js';
 
 import { makeInvUi } from './invui.js';
 
@@ -45,11 +46,24 @@ export function makeCounter(X) {
   const pastDue = (s) => s.created_at && todayIso(new Date(s.created_at)) < today();
   const cust = () => (A.custs || []).find((c) => c.id === (C().sale || {}).customer_id) || null;
   const isCredit = () => !!(C().sale && C().sale.kind === 'credit');
+  // State rules for this store (null until the owner saved its state's rules).
+  const taxCtx = () => { const co = X.co() || {}, st = custState(cust(), co.home), sv = ((co.settings || {}).tax || {})[st];
+    return { st, set: sv ? taxSetOf(co.settings, st, co.home) : null }; };
+  const withTax = (pl) => {
+    const t = taxCtx(); pl.taxes = []; pl.add = 0; if (!t.set) return pl;
+    const r = taxLines(pl.lines, lookIn(A.items), t.st, t.set, today());
+    pl.lines = r.lines; pl.add = r.add; pl.unknown = r.unknown; pl.taxes = taxRows(r.lines, t.st, t.set); pl.total = Math.round((pl.total + r.add) * 100) / 100;
+    return pl;
+  };
   const priced = () => {
     const s = C().sale, c = cust();
-    if (s && s.kind === 'credit') return priceCredit(s.lines, A.items || [], c ? c.level : 1, C().paid || {});
-    return priceSale(s ? s.lines : [], A.items || [], c ? c.level : 1, c ? rewardFor(c, (X.co() || {}).settings) : null);
+    if (s && s.kind === 'credit') return withTax(priceCredit(s.lines, A.items || [], c ? c.level : 1, C().paid || {}));
+    return withTax(priceSale(s ? s.lines : [], A.items || [], c ? c.level : 1, c ? rewardFor(c, (X.co() || {}).settings) : null));
   };
+  const taxHtml = (pl) => pl.taxes.map((t) => '<div class="ctkv"><span>' + esc(t.label) + '</span><span>' + $(t.amount) + '</span></div>').join('') +
+    (pl.unknown ? '<div class="ctkv"><span class="sm mut">Tax is added when you save</span></div>' : '');
+  // State rules checks for one line (vapor directory, hemp brand, cigarettes below cost for managers).
+  const checksOf = (l) => { const t = taxCtx(); if (!t.set) return []; return lineChecks(l, (A.items || []).find((x) => x.id === l.item_id), t.st, t.set, X.isMgr()); };
   const dirty = () => { const s = C().sale; return !!(s && s.lines.length && JSON.stringify(s.lines) !== s.orig); };
 
   // License problems for what's on this sale ('' when the owner turned the Counter warning off).
@@ -119,7 +133,9 @@ export function makeCounter(X) {
     if (l.missing === 'notsold') return ['or', 'Not a size you sell · take it off'];
     if (C().packNote === l.size_id && C().just === l.size_id) return ['or', 'You scanned the pack barcode · 1 ' + String(l.size).toLowerCase() + ' was added'];
     if (l.shipped < l.ordered) return ['or', (l.ordered - l.shipped) + ' short'];
-    if (l.off > 0) return ['ok', 'Quantity break · ' + l.group_qty + (l.group ? ' ' + l.group : '') + ' ' + plural(String(l.size).toLowerCase(), l.group_qty) + ' · $' + money(l.off) + ' off each'];
+    const bk = Math.round(((+l.off || 0) - (+l.rew || 0)) * 100) / 100;
+    if (bk > 0) return ['ok', 'Quantity break · ' + l.group_qty + (l.group ? ' ' + l.group : '') + ' ' + plural(String(l.size).toLowerCase(), l.group_qty) + ' · $' + money(bk) + ' off each' + (l.rew > 0 ? ' · ' + l.rew_name + ' rewards $' + money(l.rew) + ' more' : '')];
+    if (l.rew > 0) return ['ok', l.rew_name + ' rewards · $' + money(l.rew) + ' off each'];
     if (C().just === l.size_id) return ['ok', 'Just scanned · type how many, then Enter'];
     return ['', ''];
   }
@@ -130,7 +146,7 @@ export function makeCounter(X) {
       : '<span class="ctsz one"><button class="on" disabled data-guide="counter-sale-size">' + esc(l.size || '') + '</button></span>';
     const ph = l.photo_url ? '<img class="ctph" src="' + esc(l.photo_url) + '" alt="">' : '<span class="ctph none"></span>';
     return '<tr data-row="' + i + '"><td class="ctphc">' + ph + '</td><td><b>' + esc(l.name || '') + '</b><small>' + esc(l.upc ? upcShow(l.upc) : '') + '</small>' +
-      '<small class="ctnote ' + nt[0] + '" id="ct-nt-' + i + '">' + esc(nt[1]) + '</small></td><td>' + sz + '</td>' +
+      '<small class="ctnote ' + nt[0] + '" id="ct-nt-' + i + '">' + esc(nt[1]) + '</small>' + checksOf(l).map((m) => '<small class="ctnote need">' + esc(m) + '</small>').join('') + '</td><td>' + sz + '</td>' +
       '<td class="n"><input class="ctq" inputmode="numeric" data-cto="' + i + '" value="' + l.ordered + '" data-guide="counter-sale-ordered"></td>' +
       '<td class="n"><input class="ctq' + (l.shipped < l.ordered ? ' short' : '') + '" inputmode="numeric" data-cts="' + i + '" value="' + l.shipped + '" data-guide="counter-sale-shipped"></td>' +
       '<td class="n" id="ct-pr-' + i + '">' + $(l.unit_price) + '</td><td class="n"><b id="ct-tt-' + i + '">' + $(l.total) + '</b></td>' +
@@ -169,7 +185,7 @@ export function makeCounter(X) {
       '<p class="cttip">After a scan the quantity box is ready: type <kbd>5</kbd> <kbd>Enter</kbd> and you’re back to scanning. Scan the same item again to add 1.</p>';
     const isNew = !s.id;
     const side = '<aside class="card ctsum"><h2>Invoice</h2><div class="ctkv"><span id="ct-count">' + pl.count + ' ' + plural('item', pl.count) + ' · ' + pl.lines.length + ' ' + plural('line', pl.lines.length) + '</span></div>' +
-      '<div class="ctkv tot"><b>Invoice total</b><b id="ct-total">' + $(pl.total) + '</b></div>' +
+      '<div id="ct-taxes">' + taxHtml(pl) + '</div><div class="ctkv tot"><b>Invoice total</b><b id="ct-total">' + $(pl.total) + '</b></div>' +
       '<div class="ctkv"><span>Paid by</span><span>Charge to account</span></div>' +
       '<div class="ctbtns">' + (s.status === 'review' ? '' : '<button class="btn" id="ct-suspend" data-guide="counter-sale-suspend">Suspend</button><button class="btn" id="ct-review" data-guide="counter-sale-send-review">Send for review</button>') + '</div>' +
       '<button class="btn amber ctgo" id="ct-complete" data-guide="counter-sale-complete"' + '' + '>Complete sale</button>' +
@@ -217,7 +233,7 @@ export function makeCounter(X) {
       '<div id="ct-sres" class="ctsres">' + nameRowsHtml() + '</div>';
     const isNew = !s.id, canPost = mgr;
     const side = '<aside class="card ctsum"><h2>Credit memo</h2><div class="ctkv"><span id="ct-count">' + pl.count + ' ' + plural('item', pl.count) + ' back · ' + pl.lines.length + ' ' + plural('line', pl.lines.length) + '</span></div>' +
-      '<div class="ctkv tot"><b>Credit total</b><b class="ctcr" id="ct-total">' + $(pl.total) + '</b></div>' +
+      '<div id="ct-taxes">' + taxHtml(pl) + '</div><div class="ctkv tot"><b>Credit total</b><b class="ctcr" id="ct-total">' + $(pl.total) + '</b></div>' +
       '<div class="ctkv"><span>Goes to</span><span>Their account</span></div>' +
       (canPost ? (s.status === 'review' ? '' : '<div class="ctbtns one"><button class="btn" id="ct-review" data-guide="counter-sale-send-review">Send for review</button></div>') +
         '<button class="btn amber ctgo" id="ct-complete" data-guide="counter-credit-complete">Complete credit</button>'
@@ -384,6 +400,7 @@ export function makeCounter(X) {
     });
     groups(pl).forEach((g) => { const e = q('#ct-g-' + g.k); if (e) e.textContent = groupLabel(pl, g); });
     const tt = q('#ct-total'); if (tt) tt.textContent = $(pl.total);
+    const tx = q('#ct-taxes'); if (tx) tx.innerHTML = taxHtml(pl);
     const ct = q('#ct-count'); if (ct) ct.textContent = pl.count + ' ' + plural('item', pl.count) + (isCredit() ? ' back' : '') + ' · ' + pl.lines.length + ' ' + plural('line', pl.lines.length);
     if (isCredit()) pl.lines.forEach((l, i) => { const pr = q('#ct-pr-' + i); if (pr && !l.other) pr.innerHTML = $(l.unit_price) + '<small class="ctnote">' + (l.from === 'paid' ? 'What they last paid' : 'Their price today') + '</small>'; const t = q('#ct-tt-' + i); if (t) t.textContent = l.total == null ? '—' : $(l.total); });
   }
