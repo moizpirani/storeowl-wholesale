@@ -360,8 +360,8 @@ bar for forms. **Typing never redraws the page.** Every button / input / select 
   boxes, filters, Find in place; a store row opens its Invoices & payments, a credit / void row opens the invoice. Database `report_sales(company,
   from, to)` (managers+, ≤ 3 years, posted + void with lines, no costs). Demo: ~4 months of made-up buying (Halls slows, Norris stops). Next
   rounds: Profit + Money owed, then Stock + a store's purchase history. Tests: `reports`.
-- **Reports, round 2 = Profit + Money owed (built 2026-12-01, Moiz approved the pictures, then "build it"; branch `reports-2`, NOT on test yet;
-  schema.sql section "Reports, part 2" not yet run on the test database):** **Costs are saved when a sale posts:** `sales.costs` = each line's
+- **Reports, round 2 = Profit + Money owed (built 2026-12-01, Moiz approved the pictures, then "build it"; ON TEST since 2026-12-01, Moiz:
+  "put it on test"; migration `reports_part2_profit_money_owed_2026_12_01` on the test database = schema.sql section "Reports, part 2"):** **Costs are saved when a sale posts:** `sales.costs` = each line's
   size cost at that moment (by position; trigger `sales_cost` → `_sale_costs`, posted only, never changed later); `_sale_json` leaves `costs` out
   (staff never see them; fake `saleOut` too). Older invoices have no costs → today's cost, shown "Estimated". `report_profit(company, from, to)`
   (managers+; posted only; lines with cost, price, off, rew, rew_name, reason), `report_payers(company)` (managers+; owes, credit limit, past31 =
